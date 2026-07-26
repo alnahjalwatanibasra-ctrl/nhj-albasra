@@ -9,10 +9,12 @@ from . import client as C
 
 
 class ShareService:
-    def __init__(self, app_dir, name_getter):
+    def __init__(self, app_dir, name_getter, device_id=None):
         self.app_dir = app_dir
         self.name_getter = name_getter          # دالة ترجع اسم هذا الجهاز
-        self.device_id = uuid.uuid4().hex[:12]
+        # هوية ثابتة (تُمرَّر من config.device_id) فيظهر الجهاز كوحدة واحدة سواء
+        # شغّله التطبيق أو خدمة الخلفية؛ وإلا عشوائية (توافق خلفي للاختبارات)
+        self.device_id = device_id or uuid.uuid4().hex[:12]
         self.registry = Registry(os.path.join(app_dir, 'sharing_registry.json'))
         self.cache = C.IndexCache(os.path.join(app_dir, 'sharing_index_cache.json'))
         self.received = os.path.join(app_dir, 'الملفات المستلمة')

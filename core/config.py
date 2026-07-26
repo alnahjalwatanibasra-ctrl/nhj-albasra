@@ -120,3 +120,27 @@ def sharing_registry_path():
 
 def sharing_index_cache_path():
     return os.path.join(APP_DIR, 'sharing_index_cache.json')
+
+
+def device_id():
+    """هوية ثابتة للجهاز تبقى بين الجلسات — يتشاركها التطبيق وخدمة الخلفية
+    فيظهر الجهاز كوحدة واحدة على الشبكة (لا مرّتين). تُنشأ مرة وتُحفظ."""
+    import uuid
+    p = os.path.join(APP_DIR, 'device_id.txt')
+    try:
+        if os.path.exists(p):
+            v = open(p, encoding='utf-8').read().strip()
+            if v:
+                return v
+        v = uuid.uuid4().hex[:12]
+        os.makedirs(APP_DIR, exist_ok=True)
+        open(p, 'w', encoding='utf-8').write(v)
+        return v
+    except OSError:
+        return uuid.uuid4().hex[:12]
+
+
+def background_share(settings=None):
+    """هل تشغيل المشاركة في الخلفية (خدمة خفيفة عند بدء ويندوز) مفعّل؟"""
+    settings = settings if settings is not None else load_settings()
+    return bool(settings.get('background_share', False))

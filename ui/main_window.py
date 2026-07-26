@@ -124,6 +124,31 @@ class MainWindow(QMainWindow):
         h.addWidget(self.btn_settings)
         return bar
 
+    def _make_share_service(self, config):
+        """يقرّر مصدر المشاركة: خدمة خلفية (عميل) إن كانت تعمل أو وضع الخلفية مفعّل،
+        وإلا خدمة داخل التطبيق. الهوية ثابتة فلا يظهر الجهاز مرّتين."""
+        from core.sharing.daemon import is_running
+        from core.sharing.daemon_client import DaemonClient
+        from core.sharing.service import ShareService
+        if is_running():
+            return DaemonClient()
+        if config.background_share(self.settings):
+            from core import autostart
+            autostart.spawn_daemon()
+            for _ in range(20):                 # انتظر حتى تجهز الخدمة (حتى ~5ث)
+                if is_running():
+                    return DaemonClient()
+                import time; time.sleep(0.25)
+            # تعذّر تشغيل الخدمة ⟵ عُد للوضع الداخلي حتى لا تتعطّل المشاركة
+        svc = ShareService(config.APP_DIR,
+                           lambda: config.device_name(self.settings),
+                           device_id=config.device_id())
+        try:
+            svc.start()
+        except Exception:
+            pass
+        return svc
+
     def _build_pages(self):
         from core import config
         self.settings = config.load_settings()
@@ -136,14 +161,8 @@ class MainWindow(QMainWindow):
         self.progress_page = ProgressPage()
         self.text_page = TextPage()
         from .sharing_page import SharingPage
-        from core.sharing.service import ShareService
         from core import config
-        self.share_service = ShareService(config.APP_DIR,
-                                          lambda: config.device_name(self.settings))
-        try:
-            self.share_service.start()
-        except Exception:
-            pass
+        self.share_service = self._make_share_service(config)
         self.sharing_page = SharingPage(self.share_service)
         self.stack.addWidget(self.home_page)
         self.stack.addWidget(self.start_page)

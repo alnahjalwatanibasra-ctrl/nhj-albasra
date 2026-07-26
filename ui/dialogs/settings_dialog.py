@@ -39,6 +39,11 @@ class SettingsDialog(QDialog):
         self.txt_device.setPlaceholderText('اتركه فارغاً لاستخدام اسم الحاسوب')
         r_dev.addWidget(self.txt_device, 1)
         v1.addLayout(r_dev)
+        self.chk_bg = QCheckBox('تشغيل المشاركة في الخلفية عند بدء ويندوز '
+                                '(خدمة خفيفة — يستطيع الزملاء تنزيل ملفاتك حتى لو '
+                                'لم تفتح البرنامج، ما دام الحاسوب يعمل)')
+        self.chk_bg.setChecked(settings.get('background_share', False))
+        v1.addWidget(self.chk_bg)
         v.addWidget(g1)
 
         from core.version import VERSION
@@ -155,5 +160,31 @@ class SettingsDialog(QDialog):
         self.settings['vocab_in_prompt'] = self.chk_vocab.isChecked()
         self.settings['update_manifest_url'] = self.txt_update.text().strip()
         self.settings['device_name'] = self.txt_device.text().strip()
+        self._apply_background_share(config)
         config.save_settings(self.settings)
         self.accept()
+
+    def _apply_background_share(self, config):
+        """يطبّق تغيير «التشغيل في الخلفية»: تسجيل/إلغاء الإقلاع + تشغيل الخدمة الآن."""
+        want = self.chk_bg.isChecked()
+        was = self.settings.get('background_share', False)
+        self.settings['background_share'] = want
+        if want == was:
+            return
+        from core import autostart
+        from core.sharing.daemon import is_running
+        if want:
+            ok = autostart.set_autostart(True)
+            if not is_running():
+                autostart.spawn_daemon()
+            QMessageBox.information(
+                self, 'المشاركة في الخلفية',
+                'تم التفعيل. ستعمل المشاركة في الخلفية عند بدء ويندوز.\n'
+                + ('' if ok else '⚠️ تعذّر تسجيل بدء التشغيل — قد تحتاج صلاحية.\n')
+                + 'ملاحظة: يظهر أثر التفعيل الكامل بعد إعادة تشغيل البرنامج.')
+        else:
+            autostart.set_autostart(False)
+            QMessageBox.information(
+                self, 'المشاركة في الخلفية',
+                'تم الإلغاء من بدء التشغيل. الخدمة الحالية تبقى حتى إعادة تشغيل الجهاز، '
+                'أو أعد تشغيل الحاسوب لإيقافها.')
