@@ -139,6 +139,26 @@ class SharingPage(QWidget):
         if os.path.isdir(self.service.received):
             os.startfile(self.service.received)
 
+    def _open_path(self, path):
+        """يفتح الملف؛ وإن تعذّر (لا برنامج مرتبط بنوعه — مثل PDF بلا قارئ مثبّت)
+        يُخبر المستخدم ويفتح مجلده محدِّداً الملف، فلا يبدو وكأن الملف لم يصل."""
+        try:
+            os.startfile(path)
+            return
+        except Exception:
+            pass
+        import subprocess
+        ext = os.path.splitext(path)[1] or '؟'
+        QMessageBox.information(
+            self, 'الملف محفوظ',
+            f'الملف محفوظ على جهازك:\n{path}\n\n'
+            f'لكن لا يوجد برنامج مرتبط بنوع «{ext}» لفتحه (مثلاً قارئ PDF). '
+            'سأفتح لك مجلده لتفتحه بالبرنامج الذي تريد.')
+        try:
+            subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+        except Exception:
+            self._open_received()
+
     # -- التحديد والإجراءات --
     def _current(self):
         it = self.files_list.currentItem()
@@ -164,7 +184,7 @@ class SharingPage(QWidget):
             return
         if d['kind'] == 'mine':
             if os.path.exists(d['path']):
-                os.startfile(d['path'])
+                self._open_path(d['path'])
             else:
                 QMessageBox.information(self, 'الملف مفقود',
                                         'الأصل لم يعد موجوداً في مكانه على جهازك.')
@@ -214,12 +234,15 @@ class SharingPage(QWidget):
 
     def _downloaded(self, path):
         box = QMessageBox(self); box.setWindowTitle('اكتمل التنزيل')
-        box.setText(f'تم حفظ «{os.path.basename(path)}».')
-        b_open = box.addButton('فتح', QMessageBox.ButtonRole.AcceptRole)
+        box.setText(f'تم حفظ «{os.path.basename(path)}» في مجلد المستلمات.')
+        b_open = box.addButton('فتح الملف', QMessageBox.ButtonRole.AcceptRole)
+        b_dir = box.addButton('فتح المجلد', QMessageBox.ButtonRole.ActionRole)
         box.addButton('إغلاق', QMessageBox.ButtonRole.RejectRole)
         box.exec()
         if box.clickedButton() is b_open:
-            os.startfile(path)
+            self._open_path(path)
+        elif box.clickedButton() is b_dir:
+            self._open_received()
 
     # -- التحديث --
     def _refresh_incoming(self):
