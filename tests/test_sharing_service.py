@@ -32,8 +32,10 @@ def test_two_services_discover_and_download(tmp_path):
     b = ShareService(str(b_dir), lambda: 'مكتب ب'); b.start()
     try:
         a.share(str(src))
+        # ننتظر ملفنا تحديداً — قد توجد أجهزة حقيقية أخرى على الشبكة تشارك ملفاتها
         deadline = time.time() + 8
-        while time.time() < deadline and not b.incoming():
+        while time.time() < deadline and not any(
+                r['name'] == 'report.xlsx' for r in b.incoming()):
             b.refresh(); time.sleep(0.5)
         rows = b.incoming()
         assert any(r['name'] == 'report.xlsx' for r in rows)
