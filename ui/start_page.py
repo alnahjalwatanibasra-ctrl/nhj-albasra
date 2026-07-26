@@ -19,12 +19,14 @@ def _step_label(n, text):
 
 
 class DropList(QListWidget):
-    """قائمة مصغّرات تقبل إفلات الصور من المستكشف وإعادة الترتيب داخلياً."""
+    """قائمة مصغّرات تقبل إفلات الملفات من المستكشف وإعادة الترتيب داخلياً.
+    `exts` يحدّد الامتدادات المقبولة (سجل الصادر: صور فقط؛ النصوص: صور + PDF)."""
     filesDropped = Signal(list)
     changed = Signal()
 
-    def __init__(self):
+    def __init__(self, exts=IMG_EXTS):
         super().__init__()
+        self.exts = tuple(exts)
         self.setViewMode(QListWidget.IconMode)
         self.setIconSize(QSize(96, 96))
         self.setAcceptDrops(True)
@@ -47,7 +49,7 @@ class DropList(QListWidget):
     def dropEvent(self, e):
         if e.mimeData().hasUrls():
             paths = [u.toLocalFile() for u in e.mimeData().urls()
-                     if u.toLocalFile().lower().endswith(IMG_EXTS)]
+                     if u.toLocalFile().lower().endswith(self.exts)]
             if paths:
                 self.filesDropped.emit(paths)
             e.acceptProposedAction()

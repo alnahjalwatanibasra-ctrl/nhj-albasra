@@ -80,6 +80,18 @@ def prepare_image_bytes(img_path):
         return raw           # أي فشل في التهيئة = أرسل الأصل كما هو
 
 
+def is_pdf(path):
+    return str(path or '').lower().endswith('.pdf')
+
+
+def prepare_file_bytes(path):
+    """يعيد (bytes, mime) للإرسال إلى Gemini. PDF يُرسل كما هو (Gemini يقرأ كل
+    صفحاته في نداء واحد)؛ الصور تمرّ عبر التهيئة المعتادة (دوران/ميلان/تصغير)."""
+    if is_pdf(path):
+        return open(path, 'rb').read(), 'application/pdf'
+    return prepare_image_bytes(path), 'image/jpeg'
+
+
 def low_res_images(paths):
     """يعيد [(اسم الملف، العرض، الارتفاع)] للصور المضغوطة (أقل من LOW_RES_SIDE).
     صور واتساب (1280×960) تُضعف قراءة خط اليد — الإرسال كـ«ملف» يتجنّب الضغط."""
@@ -142,7 +154,7 @@ TEXT_PROMPT = '''اكتب كل النص المكتوب في هذه الصورة 
 
 
 def _call(key, model, img_bytes, timeout=300, prompt=None, mime='application/json',
-          thinking=None):
+          thinking=None, data_mime='image/jpeg'):
     b64 = base64.b64encode(img_bytes).decode()
     gen = {"temperature": 0}
     if mime:
@@ -152,7 +164,7 @@ def _call(key, model, img_bytes, timeout=300, prompt=None, mime='application/jso
     body = {
         "contents": [{"parts": [
             {"text": prompt or build_prompt()},
-            {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
+            {"inline_data": {"mime_type": data_mime, "data": b64}},
         ]}],
         "generationConfig": gen,
     }
@@ -210,9 +222,10 @@ def extract_image(key, img_path, models, vocab=None, progress=None):
 
 
 def extract_text_image(key, img_path, models, progress=None):
-    """يستخرج النص الخام من صورة (ميزة «استخراج النصوص») — نفس التناوب
-    وذاكرة النماذج الممتلئة والتصغير، لكن الرد نص حر لا JSON."""
-    data = prepare_image_bytes(img_path)
+    """يستخرج النص الخام من صورة أو ملف PDF (ميزة «استخراج النصوص») — نفس
+    التناوب وذاكرة النماذج الممتلئة، لكن الرد نص حر لا JSON.
+    PDF متعدّد الصفحات يُرسل كاملاً في نداء واحد ويعيد نص كل صفحاته."""
+    data, data_mime = prepare_file_bytes(img_path)
     last_err = None
     queue = ([m for m in models if m not in _dead_models] or list(models))
     for model in queue:
@@ -220,7 +233,8 @@ def extract_text_image(key, img_path, models, progress=None):
         for attempt in range(2):
             try:
                 # بلا تفكير: نسخ النص لا يحتاجه، والفرق هائل (مُقاس: 210ث ⟵ 12ث)
-                txt = _call(key, model, data, prompt=TEXT_PROMPT, mime=None, thinking=0)
+                txt = _call(key, model, data, prompt=TEXT_PROMPT, mime=None,
+                            thinking=0, data_mime=data_mime)
                 return {'text': (txt or '').strip(), 'model': model}
             except urllib.error.HTTPError as e:
                 last_err = f'HTTP {e.code} ({model})'

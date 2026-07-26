@@ -56,10 +56,29 @@ def test_extract_text_image_plain(monkeypatch, tmp_path):
     img = tmp_path / 'a.jpg'; img.write_bytes(b'x')
     monkeypatch.setattr(gemini_ocr, '_call',
                         lambda k, m, d, timeout=300, prompt=None, mime='application/json',
-                        thinking=None: 'سطر أول\nسطر ثانٍ')
+                        thinking=None, data_mime='image/jpeg': 'سطر أول\nسطر ثانٍ')
     res = gemini_ocr.extract_text_image('k', str(img), ['m1'])
     assert res['text'] == 'سطر أول\nسطر ثانٍ'
     assert res['model'] == 'm1'
+
+
+def test_extract_text_image_pdf_uses_pdf_mime(monkeypatch, tmp_path):
+    """ملف PDF يُرسل بنوع application/pdf (لا يمرّ عبر تهيئة الصور)."""
+    gemini_ocr.reset_dead_models()
+    pdf = tmp_path / 'doc.pdf'; pdf.write_bytes(b'%PDF-1.4 content')
+    seen = {}
+
+    def fake_call(k, m, d, timeout=300, prompt=None, mime='application/json',
+                  thinking=None, data_mime='image/jpeg'):
+        seen['mime'] = data_mime
+        seen['data'] = d
+        return 'نص من PDF'
+
+    monkeypatch.setattr(gemini_ocr, '_call', fake_call)
+    res = gemini_ocr.extract_text_image('k', str(pdf), ['m1'])
+    assert res['text'] == 'نص من PDF'
+    assert seen['mime'] == 'application/pdf'
+    assert seen['data'] == b'%PDF-1.4 content'
 
 
 def test_text_worker_end_to_end(monkeypatch, tmp_path):

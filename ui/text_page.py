@@ -3,10 +3,25 @@
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                                QFileDialog, QFrame, QPlainTextEdit, QApplication,
                                QMessageBox, QListWidgetItem)
-from PySide6.QtGui import QIcon, QPixmap, QTextOption
+from PySide6.QtGui import QIcon, QPixmap, QTextOption, QPainter, QColor, QFont
 from PySide6.QtCore import Qt, QTimer
-from .start_page import DropList
+from .start_page import DropList, IMG_EXTS
 import os
+
+_TEXT_EXTS = IMG_EXTS + ('.pdf',)      # استخراج النصوص يقبل الصور وملفات PDF
+
+
+def _pdf_thumb():
+    """مصغّرة بديلة لملف PDF (لا يرسمه QPixmap): بطاقة حمراء مكتوب عليها PDF."""
+    pm = QPixmap(96, 96); pm.fill(Qt.transparent)
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen)
+    p.setBrush(QColor('#C0392B'))
+    p.drawRoundedRect(10, 10, 76, 76, 12, 12)
+    f = QFont('Segoe UI'); f.setPixelSize(22); f.setBold(True)
+    p.setFont(f); p.setPen(QColor('#FFFFFF'))
+    p.drawText(pm.rect(), Qt.AlignCenter, 'PDF')
+    p.end()
+    return QIcon(pm)
 
 
 def _rtl_text_option():
@@ -23,12 +38,12 @@ class TextPage(QWidget):
 
         card = QFrame(); card.setProperty('class', 'card')
         c = QVBoxLayout(card)
-        self.images_list = DropList()
+        self.images_list = DropList(exts=_TEXT_EXTS)
         self.images_list.filesDropped.connect(self.add_images)
         row = QHBoxLayout()
         self.btn_scan = QPushButton('مسح ضوئي')
         self.btn_scan.clicked.connect(self._scan)
-        b_pick = QPushButton('اختيار صور...'); b_pick.setObjectName('ghost')
+        b_pick = QPushButton('اختيار ملفات (صور/PDF)...'); b_pick.setObjectName('ghost')
         b_pick.clicked.connect(self._pick)
         b_del = QPushButton('حذف المحددة'); b_del.setObjectName('danger')
         b_del.clicked.connect(self._remove_selected)
@@ -99,17 +114,23 @@ class TextPage(QWidget):
     def add_images(self, paths):
         for p in paths:
             if p and p not in self.images():
-                pix = QPixmap(p)
-                icon = QIcon(pix.scaled(96, 96, Qt.KeepAspectRatio,
-                                        Qt.SmoothTransformation)) if not pix.isNull() else QIcon()
-                item = QListWidgetItem(icon, os.path.basename(p)[:16])
+                pix = QPixmap(p)                      # PDF ⟵ pixmap فارغ (QPixmap لا يرسمه)
+                if not pix.isNull():
+                    icon = QIcon(pix.scaled(96, 96, Qt.KeepAspectRatio,
+                                            Qt.SmoothTransformation))
+                    label = os.path.basename(p)[:16]
+                else:
+                    icon = _pdf_thumb() if p.lower().endswith('.pdf') else QIcon()
+                    label = os.path.basename(p)[:16]
+                item = QListWidgetItem(icon, label)
                 item.setData(Qt.UserRole, p)
                 self.images_list.addItem(item)
         self._refresh()
 
     def _pick(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, 'اختر الصور', '',
-                                                'صور (*.jpg *.jpeg *.png)')
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, 'اختر ملفات (صور أو PDF)', '',
+            'صور و PDF (*.jpg *.jpeg *.png *.pdf);;كل الملفات (*.*)')
         self.add_images(paths)
 
     def _remove_selected(self):
