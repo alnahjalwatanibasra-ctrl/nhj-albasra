@@ -4,6 +4,11 @@ extract_cache.json
 session_autosave.json
 word_index_cache.json
 settings.json
+device_id.txt
+sharing_registry.json
+sharing_index_cache.json
+update_log.txt
+الملفات المستلمة/
 dist/
 build/
 *.spec
