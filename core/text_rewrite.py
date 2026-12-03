@@ -3,13 +3,19 @@ import re
 import unicodedata
 import urllib.error
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
+
+from arjif_archive.core.provider_http import retry_delay
 
 from . import config, document_provider, gemini_ocr
 from .text_contacts import redact_phones
 
 
 GUIDE_PATH = Path(__file__).resolve().parents[1] / 'assets' / 'text_rewrite.md'
+_DEFAULT_REWRITE_MODELS = ('gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite')
+_TRANSIENT_HTTP = {408, 500, 502, 503, 504}
+_RETRY_BUDGET = 65
+_MAX_RETRY_WAIT = 10
 _OPENING = 'نرافق إليكم ربطاً الطلب المقدم من'
 _PREAMBLE = (
     'استناداَ الى المادة (61 - ثانيا) من الدستور والمادة (15 – اولاً , ثانياً , ثالثاً , رابعاً) '
@@ -493,31 +499,56 @@ def rewrite_text(text, *, progress=None):
 
     key = connection.key
     models = settings.get('gemini_models')
+    if not isinstance(models, (list, tuple)) or not models or tuple(models) == config.DEFAULT_GEMINI_MODELS:
+        models = _DEFAULT_REWRITE_MODELS
     try:
         queue = gemini_ocr.text_model_order(key, models, 'rewrite')
     except gemini_ocr.ModelsCoolingDown as exc:
         raise RewriteError(str(exc)) from None
+    return _rewrite_with_gemini(key, models, queue, source, guide, progress)
+
+
+def _rewrite_with_gemini(key, models, queue, source, guide, progress):
     last_error = 'حدّد نموذج الاستخراج من إعدادات البرنامج.'
-    end = monotonic() + 65
-    for index, model in enumerate(queue, start=1):
+    validation_error = None
+    outage_error = None
+    retry = None
+    retry_used = False
+    end = monotonic() + _RETRY_BUDGET
+    if queue and progress:
+        progress('جارٍ إعادة الصياغة…')
+    while queue:
+        model = queue.pop(0)
         remaining = end - monotonic()
         if remaining < 1:
             break
-        if progress:
-            progress('جارٍ إعادة الصياغة…' if index == 1 else 'جارٍ تجربة نموذج صياغة آخر…')
+        delay = None
         try:
             fields = gemini_ocr.generate_text(
                 key, model, source, guide, timeout=min(30, remaining),
                 response_mime='application/json', response_schema=_RESPONSE_SCHEMA,
             )
         except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403):
+            status = exc.code
+            exc.close()
+            if status in (401, 403):
                 raise RewriteError(
-                    f'تعذّر استخدام مفتاح الاستخراج (HTTP {exc.code}). راجع الإعدادات.'
+                    f'تعذّر استخدام مفتاح الاستخراج (HTTP {status}). راجع الإعدادات.'
                 ) from None
-            gemini_ocr.note_text_model_failure(key, model, exc.code)
-            last_error = f'تعذّر الاتصال بخدمة إعادة الصياغة (HTTP {exc.code}).'
+            if status in _TRANSIENT_HTTP:
+                delay, requested_wait = retry_delay(exc.headers, attempt=0)
+                message = (f'خدمة Gemini غير متاحة مؤقتًا (HTTP {status}). '
+                           'النص موجود ويمكنك إعادة الصياغة لاحقًا.')
+                if requested_wait and requested_wait > _MAX_RETRY_WAIT:
+                    message = (f'خدمة Gemini غير متاحة مؤقتًا (HTTP {status}). '
+                               f'انتظر {requested_wait} ثانية على الأقل ثم أعد الصياغة.')
+                if outage_error is None or status == 503:
+                    outage_error = message
+            else:
+                gemini_ocr.note_text_model_failure(key, model, status, operation='rewrite')
+                last_error = f'تعذّر الاتصال بخدمة إعادة الصياغة (HTTP {status}).'
         except OSError:
+            delay, _ = retry_delay(None, attempt=0)
             last_error = 'تعذّر الاتصال بخدمة إعادة الصياغة. تحقّق من الاتصال وحاول مجددًا.'
         except (IndexError, KeyError, TypeError, ValueError):
             last_error = 'أعاد النموذج استجابة غير مكتملة لإعادة الصياغة.'
@@ -525,8 +556,21 @@ def rewrite_text(text, *, progress=None):
             try:
                 draft = _render_requests(fields, source)
             except RewriteError as exc:
-                last_error = str(exc)
+                validation_error = str(exc)
             else:
                 gemini_ocr.note_text_model_success(key, models, 'rewrite', model)
                 return draft
-    raise RewriteError(last_error)
+        if not retry_used and delay is not None and delay <= _MAX_RETRY_WAIT:
+            ready_at = monotonic() + delay
+            if retry is None or ready_at < retry[0]:
+                retry = ready_at, model
+        if queue:
+            if progress:
+                progress('جارٍ تجربة نموذج صياغة آخر…')
+        elif retry is not None and not retry_used and end - max(monotonic(), retry[0]) >= 5:
+            if progress:
+                progress('جارٍ إعادة محاولة الصياغة بعد تعثّر الاتصال…')
+            sleep(max(0, retry[0] - monotonic()))
+            queue.append(retry[1])
+            retry_used = True
+    raise RewriteError(validation_error or outage_error or last_error)

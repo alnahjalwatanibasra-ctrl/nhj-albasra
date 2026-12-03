@@ -253,11 +253,14 @@ def text_model_order(key, models, operation):
     fingerprint = _key_fingerprint(key)
     now = time.monotonic()
     with _model_lock:
-        available = [model for model in configured
-                     if _unavailable_until.get((fingerprint, model), 0) <= now]
+        ready_at = {
+            model: max(_unavailable_until.get((fingerprint, model, None), 0),
+                       _unavailable_until.get((fingerprint, model, operation), 0))
+            for model in configured
+        }
+        available = [model for model, ready in ready_at.items() if ready <= now]
         if not available:
-            earliest = min(_unavailable_until[(fingerprint, model)] for model in configured)
-            raise ModelsCoolingDown(max(1, int(earliest - now) + 1))
+            raise ModelsCoolingDown(max(1, int(min(ready_at.values()) - now) + 1))
         preferred = _working_models.get((fingerprint, configured, operation))
     if preferred in available:
         available.remove(preferred)
@@ -265,18 +268,20 @@ def text_model_order(key, models, operation):
     return available
 
 
-def note_text_model_failure(key, model, status):
+def note_text_model_failure(key, model, status, *, operation=None):
     delay = _cooldown_seconds.get(status)
     if delay is not None:
+        scope = operation if status == 503 else None
         with _model_lock:
-            _unavailable_until[(_key_fingerprint(key), model)] = time.monotonic() + delay
+            _unavailable_until[(_key_fingerprint(key), model, scope)] = time.monotonic() + delay
 
 
 def note_text_model_success(key, models, operation, model):
     configured = _configured_text_models(models)
     fingerprint = _key_fingerprint(key)
     with _model_lock:
-        _unavailable_until.pop((fingerprint, model), None)
+        _unavailable_until.pop((fingerprint, model, None), None)
+        _unavailable_until.pop((fingerprint, model, operation), None)
         _working_models[(fingerprint, configured, operation)] = model
 
 
@@ -314,7 +319,7 @@ def extract_image(key, img_path, models, vocab=None, progress=None):
         except urllib.error.HTTPError as exc:
             if exc.code not in {*_TEXT_TRANSIENT_STATUS, 404, 429}:
                 raise
-            note_text_model_failure(key, model, exc.code)
+            note_text_model_failure(key, model, exc.code, operation='register')
             error = f'HTTP {exc.code} ({model})'
         except OSError as exc:
             error = type(exc).__name__
@@ -405,7 +410,7 @@ def extract_text_image(key, img_path, models, progress=None):
         except urllib.error.HTTPError as exc:
             last_err = f'HTTP {exc.code} ({model})'
             if exc.code in _cooldown_seconds:
-                note_text_model_failure(key, model, exc.code)
+                note_text_model_failure(key, model, exc.code, operation=operation)
             elif exc.code in _TEXT_TRANSIENT_STATUS:
                 retry_model = retry_model or model
             else:

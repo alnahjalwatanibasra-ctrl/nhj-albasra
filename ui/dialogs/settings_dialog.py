@@ -6,7 +6,7 @@ from urllib.request import Request, urlopen
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-                               QGroupBox, QCheckBox, QPlainTextEdit,
+                               QDialogButtonBox, QGroupBox, QCheckBox, QPlainTextEdit,
                                QMessageBox, QLineEdit, QFileDialog)
 
 
@@ -96,7 +96,8 @@ class SettingsDialog(QDialog):
         lbl_src.setWordWrap(True)
         lbl_src.setStyleSheet('color:#8a9294; font-size:10px')
         v_up.addWidget(lbl_src)
-        b_log = QPushButton('فتح سجل التحديث'); b_log.setObjectName('ghost')
+        b_log = QPushButton('عرض سجل التحديث'); b_log.setObjectName('ghost')
+        b_log.setAutoDefault(False)
         b_log.clicked.connect(self._open_update_log)
         v_up.addWidget(b_log)
         v.addWidget(g_up)
@@ -197,15 +198,30 @@ class SettingsDialog(QDialog):
             self.settings['subject_replacements'] = dlg.values()
 
     def _open_update_log(self):
-        """يفتح سجل الفحوصات — يبيّن سبب فشل التحديث على أي جهاز."""
-        import os
         from ..update_flow import update_log_path
-        p = update_log_path()
-        if os.path.exists(p):
-            os.startfile(p)
-        else:
+        try:
+            with open(update_log_path(), encoding='utf-8-sig', errors='replace') as log:
+                contents = log.read()
+        except FileNotFoundError:
             QMessageBox.information(self, 'سجل التحديث',
                                     'لا يوجد سجل بعد — اضغط «فحص التحديثات الآن» أولاً.')
+            return
+        except OSError:
+            QMessageBox.warning(self, 'سجل التحديث', 'تعذّرت قراءة سجل التحديث.')
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle('سجل التحديث')
+        dialog.resize(650, 380)
+        layout = QVBoxLayout(dialog)
+        log_view = QPlainTextEdit(contents, dialog)
+        log_view.setReadOnly(True)
+        layout.addWidget(log_view)
+        buttons = QDialogButtonBox(dialog)
+        buttons.addButton('إغلاق', QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
 
     def _reveal_advanced(self):
         self.adv.setVisible(True)

@@ -101,6 +101,69 @@ def test_shared_gemini_sends_style_guide_and_phone_free_text(monkeypatch, settin
     assert 'الكتاب: ١٨٠ في ٢١/٩/٢٠٢٦' in cleaned
 
 
+@pytest.mark.parametrize('retry_after,attempts,wait', [('2', 2, 2), ('40', 1, None)])
+def test_rewrite_recovers_from_single_model_overload(monkeypatch, settings, retry_after, attempts, wait):
+    monkeypatch.setattr(text_rewrite.config, 'load_settings', lambda: {'gemini_models': ['model-one']})
+    now = 100
+    sleeps = []
+    calls = []
+
+    def sleep(seconds):
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    def generate(key, model, *args, **kwargs):
+        calls.append(model)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError('https://example.test', 503, '', {'Retry-After': retry_after}, None)
+        return {'requests': [{**FEMALE_FIELDS, 'applicant_kind': 'female', 'referral': FEMALE_REFERRAL}]}
+
+    monkeypatch.setattr(text_rewrite, 'monotonic', lambda: now)
+    monkeypatch.setattr(text_rewrite, 'sleep', sleep)
+    monkeypatch.setattr(text_rewrite.gemini_ocr, 'generate_text', generate)
+    if wait is None:
+        with pytest.raises(text_rewrite.RewriteError, match=r'HTTP 503.*40'):
+            text_rewrite.rewrite_text(FEMALE_SOURCE)
+    else:
+        assert FEMALE_REFERRAL in text_rewrite.rewrite_text(FEMALE_SOURCE)
+    assert calls == ['model-one'] * attempts
+    assert sleeps == ([] if wait is None else [wait])
+    assert text_rewrite.gemini_ocr.text_model_order('test-key', ['model-one'], 'image') == ['model-one']
+
+
+@pytest.mark.parametrize('status,expected_calls', [(503, ['model-one', 'model-two', 'model-one']), (403, ['model-one'])])
+def test_rewrite_requests_are_bounded_on_persistent_http_error(monkeypatch, settings, status, expected_calls):
+    calls = []
+
+    def generate(key, model, *args, **kwargs):
+        calls.append(model)
+        raise urllib.error.HTTPError('https://example.test', status, '', {'Retry-After': '1'}, None)
+
+    monkeypatch.setattr(text_rewrite, 'monotonic', lambda: 100)
+    monkeypatch.setattr(text_rewrite, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(text_rewrite.gemini_ocr, 'generate_text', generate)
+    with pytest.raises(text_rewrite.RewriteError, match=f'HTTP {status}'):
+        text_rewrite.rewrite_text(FEMALE_SOURCE)
+    assert calls == expected_calls
+
+
+def test_rewrite_uses_default_models_without_being_blocked_by_another_operations_503(monkeypatch, settings):
+    models = text_rewrite.config.DEFAULT_GEMINI_MODELS
+    monkeypatch.setattr(text_rewrite.config, 'load_settings', lambda: {'gemini_models': list(models)})
+    expected = text_rewrite._DEFAULT_REWRITE_MODELS[0]
+    text_rewrite.gemini_ocr.note_text_model_failure('test-key', expected, 503, operation='image')
+
+    def generate(key, model, *args, **kwargs):
+        assert model == expected
+        return {'requests': [{**FEMALE_FIELDS, 'applicant_kind': 'female', 'referral': FEMALE_REFERRAL}]}
+
+    monkeypatch.setattr(text_rewrite.gemini_ocr, 'generate_text', generate)
+    assert FEMALE_REFERRAL in text_rewrite.rewrite_text(FEMALE_SOURCE)
+    with pytest.raises(text_rewrite.gemini_ocr.ModelsCoolingDown):
+        text_rewrite.gemini_ocr.text_model_order('test-key', [expected], 'image')
+
+
 @pytest.mark.parametrize('addition', [
     'النائب المهندس زياد علي فاضل',
     'الهاتف: +964 770 000 0000',

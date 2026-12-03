@@ -154,3 +154,44 @@ def test_update_rechecks_owner_before_install(tmp_path, monkeypatch):
     assert not update_flow.offer_update(origin, {'version': '9.9', 'url': 'test'})
     assert messages == ['هناك مسودة مفتوحة.']
     assert not downloaded.exists()
+
+
+def test_settings_check_and_show_update_log_stay_inside_app(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPlainTextEdit, QPushButton
+    from core import config
+    from ui.dialogs.settings_dialog import SettingsDialog
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(config, 'APP_DIR', str(tmp_path))
+    monkeypatch.setattr(config, 'SETTINGS_PATH', str(tmp_path / 'settings.json'))
+    monkeypatch.setattr(updater, 'check', lambda *args: None)
+    messages = []
+    monkeypatch.setattr(QMessageBox, 'information', lambda *args: messages.append(args[-1]))
+
+    views = []
+
+    def inspect_log_dialog(dialog):
+        log_view = dialog.findChild(QPlainTextEdit)
+        assert dialog.windowTitle() == 'سجل التحديث'
+        assert log_view.isReadOnly()
+        views.append(log_view.toPlainText())
+
+    monkeypatch.setattr(QDialog, 'exec', inspect_log_dialog)
+
+    def forbid_external_editor(*args):
+        pytest.fail('Update settings opened an external editor')
+
+    monkeypatch.setattr(os, 'startfile', forbid_external_editor, raising=False)
+    settings = SettingsDialog(config.load_settings())
+    buttons = {button.text(): button for button in settings.findChildren(QPushButton)}
+    check = buttons['فحص التحديثات الآن']
+    show_log = buttons['عرض سجل التحديث']
+    assert not show_log.autoDefault()
+
+    show_log.click()
+    assert 'لا يوجد سجل' in messages[-1]
+    check.click()
+    assert 'أحدث إصدار' in messages[-1]
+    assert not views
+    show_log.click()
+    assert len(views) == 1 and 'الفحص ناجح' in views[0]

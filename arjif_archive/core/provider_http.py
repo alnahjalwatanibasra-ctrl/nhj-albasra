@@ -155,7 +155,7 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _retry_delay(headers, attempt: int) -> tuple[float, int | None]:
+def retry_delay(headers, attempt: int) -> tuple[float, int | None]:
     value = headers.get("Retry-After") if headers else None
     if value:
         try:
@@ -190,7 +190,7 @@ def post_json(url: str, payload: dict, headers: dict, provider_label: str, *,
             result = _send_request(opener, request, provider_label, timeout)
         except HTTPError as error:
             status = error.code
-            delay, requested_wait = _retry_delay(error.headers, attempt)
+            delay, requested_wait = retry_delay(error.headers, attempt)
             gemini_quota = status == 429 and endpoint.netloc == _GEMINI_HOST
             try:
                 details = _error_details(error) if status == 400 or gemini_quota else []
@@ -249,12 +249,12 @@ def post_json(url: str, payload: dict, headers: dict, provider_label: str, *,
                     f"تعذّر التحقق من شهادة الاتصال بخدمة {provider_label}. تحقق من تاريخ الحاسبة واتصالها."
                 ) from None
             if attempt < 1 and not split_on_overload:
-                time.sleep(_retry_delay(None, attempt)[0])
+                time.sleep(retry_delay(None, attempt)[0])
                 continue
             explanation = ("انتهت مهلة انتظار الرد." if isinstance(cause, TimeoutError)
                            else "تعذّر الاتصال بخدمة الاستخراج.")
             raise ProviderUnavailableError(f"{provider_label}. {explanation}",
-                                           _retry_delay(None, attempt)[0] if split_on_overload else None) from None
+                                           retry_delay(None, attempt)[0] if split_on_overload else None) from None
         except (UnicodeError, ValueError):
             raise ProviderResponseError(f"أرجعت خدمة {provider_label} استجابة غير صالحة.") from None
         if not isinstance(result, dict):
