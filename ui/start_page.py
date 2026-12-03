@@ -3,12 +3,24 @@
 import os
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                                QListWidget, QListWidgetItem, QFileDialog, QFrame)
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QIcon, QImageReader, QPixmap
 from PySide6.QtCore import Qt, QSize, Signal
 from . import logic
 
 HINT = 'الصور الأوضح تعطي نتائج أدق — أرسلها من واتساب كملف لا كصورة'
 IMG_EXTS = ('.jpg', '.jpeg', '.png')
+
+
+def image_thumbnail(path):
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if not size.isValid():
+        return QIcon()
+    scaled = size.scaled(QSize(96, 96), Qt.KeepAspectRatio)
+    reader.setScaledSize(QSize(max(1, scaled.width()), max(1, scaled.height())))
+    image = reader.read()
+    return QIcon() if image.isNull() else QIcon(QPixmap.fromImage(image))
 
 
 def _step_label(n, text):
@@ -126,16 +138,13 @@ class StartPage(QWidget):
                 for i in range(self.images_list.count())]
 
     def add_images(self, paths):
-        from PySide6.QtGui import QPixmap
-        for p in paths:
-            if p and p not in self.images():
-                # مصغّر يُبنى مرة واحدة — تحميل الصورة الكاملة عند كل رسم كان سبب الثقل
-                pix = QPixmap(p)
-                icon = QIcon(pix.scaled(96, 96, Qt.KeepAspectRatio,
-                                        Qt.SmoothTransformation)) if not pix.isNull() else QIcon()
-                it = QListWidgetItem(icon, os.path.basename(p)[:16])
-                it.setData(Qt.UserRole, p)
-                self.images_list.addItem(it)
+        seen = set(self.images())
+        for path in paths:
+            if path and path not in seen:
+                seen.add(path)
+                item = QListWidgetItem(image_thumbnail(path), os.path.basename(path)[:16])
+                item.setData(Qt.UserRole, path)
+                self.images_list.addItem(item)
         self._check_quality()
         self._refresh()
 

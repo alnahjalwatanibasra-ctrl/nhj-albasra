@@ -25,23 +25,25 @@ jobs:
           python-version: '3.12'
 
       - name: تثبيت الاعتماديات
-        run: pip install pyside6 openpyxl pillow pyinstaller pywin32
-
-      - name: كتابة المفتاح المضمّن (من سرّ المستودع)
-        shell: bash
-        run: |
-          mkdir -p assets/keys
-          printf '%s' "${{ secrets.GEMINI_KEY }}" > assets/keys/gemini_key.txt
+        run: pip install -r requirements.txt pyinstaller
 
       - name: توليد version.json
-        run: python ci_version_json.py
+        run: |
+          python ci_version_json.py
+          $manifest = Get-Content -Raw -Encoding UTF8 version.json | ConvertFrom-Json
+          if ($env:GITHUB_REF_NAME -ne "v$($manifest.version)") {
+            throw "Release tag must match application version v$($manifest.version)"
+          }
 
       - name: بناء الـ exe
         run: >
           python -m PyInstaller run_app.py
           --name "NhjALBasra" --onefile --windowed
           --icon assets/logo.ico --splash assets/splash.png
-          --add-data "assets;assets" --add-data "ui/theme.qss;ui"
+          --add-data "assets/*.png;assets" --add-data "assets/logo.ico;assets"
+          --add-data "assets/logo.jpg;assets" --add-data "assets/fonts/*.ttf;assets/fonts"
+          --add-data "assets/text_rewrite.md;assets" --add-data "ui/theme.qss;ui"
+          --add-data "arjif_archive/assets/publication;arjif_archive/assets/publication"
           --hidden-import win32com --hidden-import win32com.client
           --hidden-import pythoncom --hidden-import pywintypes
           --noconfirm --log-level ERROR
@@ -49,6 +51,8 @@ jobs:
       - name: نشر الإصدار
         uses: softprops/action-gh-release@v2
         with:
+          body_path: RELEASE_NOTES.txt
+          fail_on_unmatched_files: true
           files: |
             dist/NhjALBasra.exe
             version.json

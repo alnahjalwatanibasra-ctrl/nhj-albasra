@@ -1,10 +1,15 @@
 # -*- coding: utf-8 -*-
 """خدمة المشاركة الخلفية: توجيه التحكّم النقي + العميل الرقيق + الهوية الثابتة."""
+import json
 import threading
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 from http.server import ThreadingHTTPServer
+import pytest
 from core.sharing.control import control_route
 from core.sharing.daemon import _Handler
 from core.sharing.daemon_client import DaemonClient
+from core.sharing.server import TransferActivity
 from core import config
 
 
@@ -88,3 +93,41 @@ def test_device_id_stable(tmp_path, monkeypatch):
 def test_autostart_command_has_flag():
     from core import autostart
     assert '--share-daemon' in autostart.daemon_command()
+
+
+def test_daemon_update_shutdown_waits_for_transfer_and_matches_executable(tmp_path):
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+    httpd.service = FakeService()
+    httpd.transfer_activity = TransferActivity()
+    httpd.executable_for_update = str(tmp_path / 'نهج البصرة.exe')
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    url = f'http://127.0.0.1:{httpd.server_address[1]}/stop-for-update'
+    opener = build_opener(ProxyHandler({}))
+
+    def stop(exe, **extra_headers):
+        request = Request(url, data=json.dumps({'exe': exe}).encode('utf-8'),
+                          headers={'Content-Type': 'application/json', **extra_headers})
+        with opener.open(request, timeout=3) as response:
+            return json.load(response)
+
+    try:
+        assert stop(str(tmp_path / 'other.exe')) == {'ok': True, 'stopping': False}
+        with pytest.raises(HTTPError) as cross_origin:
+            stop(httpd.executable_for_update, Origin='https://example.test')
+        assert cross_origin.value.code == 400
+        with httpd.transfer_activity.transfer() as allowed:
+            assert allowed
+            with pytest.raises(HTTPError) as busy:
+                stop(httpd.executable_for_update)
+            assert busy.value.code == 409
+            assert thread.is_alive()
+        assert stop(httpd.executable_for_update) == {'ok': True, 'stopping': True}
+        with httpd.transfer_activity.transfer() as allowed:
+            assert not allowed
+        thread.join(timeout=3)
+        assert not thread.is_alive()
+    finally:
+        if thread.is_alive():
+            httpd.shutdown()
+        httpd.server_close()

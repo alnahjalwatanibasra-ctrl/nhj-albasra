@@ -1,17 +1,43 @@
 # -*- coding: utf-8 -*-
 """عام: المفتاح + فحص الاتصال. متقدم (مطوي): الاستبدالات، النماذج، مفردات المرجع."""
-import json, urllib.request, urllib.parse
+import os
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-                               QGroupBox, QCheckBox, QPlainTextEdit, QInputDialog,
-                               QMessageBox, QLineEdit)
+                               QGroupBox, QCheckBox, QPlainTextEdit,
+                               QMessageBox, QLineEdit, QFileDialog)
 
 
-def _key_display(settings):
-    """يوضّح حالة المفتاح: يدوي، أو مضمّن ويعمل، أو مفقود."""
-    from core import config
-    if settings.get('gemini_key'):
-        return settings['gemini_key'][:6] + '••••••••  (يدوي)'
-    return 'مضمّن ويعمل ✓' if config.get_key(settings) else 'غير محدد'
+class KeyCheckWorker(QThread):
+    checked = Signal(bool, str)
+
+    def __init__(self, connection):
+        super().__init__()
+        self.connection = connection
+
+    def run(self):
+        from core import document_provider
+
+        target = self.connection
+        try:
+            if target.provider == 'google':
+                request = Request('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1',
+                                  headers={'x-goog-api-key': target.key})
+                with urlopen(request, timeout=12):
+                    pass
+            else:
+                result = document_provider.complete(target, 'اكتب نعم في الحقل text.',
+                                                    'هذا فحص اتصال فقط.', document_provider._OCR_SCHEMA)
+                if not result.get('text'):
+                    raise ValueError('رد فارغ')
+        except HTTPError as exc:
+            self.checked.emit(False, f'تعذّر التحقق من المفتاح (HTTP {exc.code}).')
+        except (OSError, RuntimeError, ValueError):
+            self.checked.emit(False, f'تعذّر استخدام خدمة {target.label} بهذا المفتاح.')
+        else:
+            self.checked.emit(True, f'تم الاتصال بخدمة {target.label} باستخدام ملف المفتاح المختار.')
 
 
 class SettingsDialog(QDialog):
@@ -19,19 +45,29 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle('الإعدادات')
         self.resize(500, 480)
-        self.settings = settings
+        from core import config
+        self._saved_settings = settings
+        self.settings = dict(settings)
+        self._key_file = config.get_key_file(settings)
+        self._key_check = None
         v = QVBoxLayout(self)
 
         g1 = QGroupBox('عام'); v1 = QVBoxLayout(g1)
         r = QHBoxLayout()
-        self.lbl_key = QLabel('مفتاح Gemini: ' + _key_display(settings))
-        b_key = QPushButton('تغيير'); b_key.setObjectName('ghost')
-        b_key.clicked.connect(self._change_key)
-        r.addWidget(self.lbl_key, 1); r.addWidget(b_key)
+        self.lbl_key = QLabel()
+        self.lbl_key.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_key.setWordWrap(True)
+        self.btn_key = QPushButton('اختيار ملف المفتاح…')
+        self.btn_key.setObjectName('ghost')
+        self.btn_key.clicked.connect(self._change_key)
+        r.addWidget(self.lbl_key, 1)
+        r.addWidget(self.btn_key)
         v1.addLayout(r)
-        b_check = QPushButton('فحص الاتصال الآن'); b_check.setObjectName('ghost')
-        b_check.clicked.connect(self._check)
-        v1.addWidget(b_check)
+        self.btn_check = QPushButton('فحص اتصال المزوّد')
+        self.btn_check.setObjectName('ghost')
+        self.btn_check.clicked.connect(self._check)
+        v1.addWidget(self.btn_check)
+        self._refresh_key_label()
 
         r_dev = QHBoxLayout()
         r_dev.addWidget(QLabel('اسمك (يظهر لزملائك عند مشاركة ملف):'))
@@ -76,7 +112,7 @@ class SettingsDialog(QDialog):
         b_rep = QPushButton('استبدالات المصطلحات...'); b_rep.setObjectName('ghost')
         b_rep.clicked.connect(self._edit_replacements)
         v2.addWidget(b_rep)
-        v2.addWidget(QLabel('النماذج بالترتيب (سطر لكل نموذج):'))
+        v2.addWidget(QLabel('نماذج Gemini بالترتيب (سطر لكل نموذج):'))
         self.txt_models = QPlainTextEdit('\n'.join(settings.get('gemini_models', [])))
         self.txt_models.setFixedHeight(100)
         v2.addWidget(self.txt_models)
@@ -99,35 +135,58 @@ class SettingsDialog(QDialog):
         h.addWidget(b_save); h.addWidget(b_cancel)
         v.addLayout(h)
 
+    def _refresh_key_label(self):
+        self.lbl_key.setText(os.path.basename(self._key_file) if self._key_file else 'لم يُحدّد ملف مفتاح API')
+        self.lbl_key.setToolTip(self._key_file)
+        self.btn_check.setEnabled(bool(self._key_file))
+
     def _change_key(self):
-        txt, ok = QInputDialog.getText(self, 'مفتاح Gemini', 'ألصق المفتاح الجديد:',
-                                       QLineEdit.Password)
-        if ok and txt.strip():
-            self.settings['gemini_key'] = txt.strip()
-            self.lbl_key.setText('مفتاح Gemini: ' + txt.strip()[:6] + '••••••••  (يدوي)')
+        from core import config, document_provider
+        path, _ = QFileDialog.getOpenFileName(self, 'اختر ملف مفتاح API',
+                                              os.path.dirname(self._key_file),
+                                              'ملفات النص (*.txt);;كل الملفات (*)')
+        if not path:
+            return
+        try:
+            document_provider.resolve({'key_file': path})
+        except config.KeyFileError as exc:
+            QMessageBox.warning(self, 'ملف المفتاح', str(exc))
+            return
+        self._key_file = path
+        self._refresh_key_label()
 
     def _check(self):
-        from core import config
-        key = self.settings.get('gemini_key') or config.get_key()
-        model = (self.settings.get('gemini_models') or ['gemini-3-flash-preview'])[0]
+        from core import config, document_provider
         try:
-            body = json.dumps({'contents': [{'parts': [{'text': 'نعم'}]}],
-                               'generationConfig': {'maxOutputTokens': 5}}).encode()
-            url = (f'https://generativelanguage.googleapis.com/v1beta/models/'
-                   f'{model}:generateContent?key=' + urllib.parse.quote(key))
-            urllib.request.urlopen(urllib.request.Request(
-                url, data=body, headers={'Content-Type': 'application/json'}), timeout=30)
-            QMessageBox.information(self, 'الفحص', f'✓ الاتصال يعمل ({model})')
-        except Exception as e:
-            msg = ('انتهت حصة اليوم لهذا النموذج — البرنامج سيتحول للاحتياطي تلقائياً'
-                   if '429' in str(e) else f'فشل الاتصال: {type(e).__name__}')
-            QMessageBox.warning(self, 'الفحص', msg)
+            connection = document_provider.resolve({'key_file': self._key_file})
+        except config.KeyFileError as exc:
+            QMessageBox.warning(self, 'فحص الاتصال', str(exc))
+            return
+        self.btn_check.setEnabled(False)
+        self.btn_key.setEnabled(False)
+        self._key_check = KeyCheckWorker(connection)
+        self._key_check.finished.connect(self._key_check_finished)
+        self._key_check.checked.connect(self._show_key_check)
+        self._key_check.start()
+
+    def _show_key_check(self, success, message):
+        show = QMessageBox.information if success else QMessageBox.warning
+        show(self, 'فحص الاتصال', message)
+
+    def _key_check_finished(self):
+        self.btn_key.setEnabled(True)
+        self._refresh_key_label()
+
+    def done(self, result):
+        if self._key_check is not None and self._key_check.isRunning():
+            return
+        super().done(result)
 
     def _check_updates(self):
         # يُحفظ الرابط أولاً إن عدّله المسؤول للتو ثم يُفحص
-        self.settings['update_manifest_url'] = self.txt_update.text().strip()
+        self._saved_settings['update_manifest_url'] = self.txt_update.text().strip()
         from core import config
-        config.save_settings(self.settings)
+        config.save_settings(self._saved_settings)
         from ..update_flow import manual_check
         manual_check(self)
 
@@ -154,6 +213,10 @@ class SettingsDialog(QDialog):
 
     def _save(self):
         from core import config
+        if self._key_check is not None and self._key_check.isRunning():
+            return
+        self.settings['key_file'] = self._key_file
+        self.settings.pop('gemini_key', None)
         models = [m.strip() for m in self.txt_models.toPlainText().split('\n') if m.strip()]
         if models:
             self.settings['gemini_models'] = models
@@ -162,6 +225,8 @@ class SettingsDialog(QDialog):
         self.settings['device_name'] = self.txt_device.text().strip()
         self._apply_background_share(config)
         config.save_settings(self.settings)
+        self._saved_settings.update(self.settings)
+        self._saved_settings.pop('gemini_key', None)
         self.accept()
 
     def _apply_background_share(self, config):

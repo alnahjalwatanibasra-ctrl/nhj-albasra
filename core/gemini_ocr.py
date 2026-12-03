@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """استخراج جدول سجل الصادر من صورة عبر Gemini (استخراج كامل + ثقة لكل خلية)."""
 import urllib.request, urllib.parse, json, base64, time, io
+import re
+from hashlib import sha256
+from threading import Lock
 
 MAX_SIDE = 2200      # صور الكاميرا الضخمة تُبطئ الرفع وتُسقط المهلة — التصغير لا يضر خط اليد
 LOW_RES_SIDE = 1600  # أقل من هذا = صورة مضغوطة (واتساب) تُضعف قراءة خط اليد
@@ -25,8 +28,8 @@ def detect_skew(im, max_angle=DESKEW_MAX_ANGLE, step=0.5):
         src = Image.fromarray(binary)
 
         def score_at(deg):
-            rot = src.rotate(deg, resample=Image.BILINEAR, fillcolor=0)
-            proj = np.asarray(rot, dtype=np.float32).sum(axis=1)
+            rot = src.rotate(deg, resample=Image.BILINEAR, fillcolor=0) if deg else src
+            proj = np.asarray(rot).sum(axis=1, dtype=np.int32).astype(np.float32)
             return float(np.var(np.diff(proj)))
 
         # الصفر هو المرجع: لا نغادره إلا لتحسّن معتبر — الأمان أهم من تصحيح ميلان طفيف
@@ -88,8 +91,11 @@ def prepare_file_bytes(path):
     """يعيد (bytes, mime) للإرسال إلى Gemini. PDF يُرسل كما هو (Gemini يقرأ كل
     صفحاته في نداء واحد)؛ الصور تمرّ عبر التهيئة المعتادة (دوران/ميلان/تصغير)."""
     if is_pdf(path):
-        return open(path, 'rb').read(), 'application/pdf'
-    return prepare_image_bytes(path), 'image/jpeg'
+        with open(path, 'rb') as document:
+            return document.read(), 'application/pdf'
+    data = prepare_image_bytes(path)
+    mime = 'image/png' if data.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg'
+    return data, mime
 
 
 def low_res_images(paths):
@@ -107,7 +113,7 @@ def low_res_images(paths):
             pass
     return out
 
-ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}'
+ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
 
 PROMPT = '''هذه صورة جدول عربي مكتوب بخط اليد (سجل الصادر) اتجاهه من اليمين لليسار.
 اقرأ عناوين الأعمدة من الصورة كما هي، ثم استخرج كل صف.
@@ -153,26 +159,52 @@ TEXT_PROMPT = '''اكتب كل النص المكتوب في هذه الصورة 
 - لا تضف أي شرح أو عنوان أو ترجمة أو تعليق من عندك — النص الموجود في الصورة فقط.'''
 
 
+def _thinking_config(model, budget):
+    if budget is None:
+        return None
+    if budget != 0:
+        return {"thinkingBudget": budget}
+    if model.startswith("gemini-2.5-flash"):
+        return {"thinkingBudget": 0}
+    if model.startswith(("gemini-3-flash", "gemini-3.1-flash-lite",
+                         "gemini-3.5-flash-lite", "gemini-3.6-flash")) or model == "gemini-flash-lite-latest":
+        return {"thinkingLevel": "MINIMAL"}
+    if model.startswith(("gemini-3-pro", "gemini-3.1-pro", "gemini-3.8-flash", "gemini-4-")):
+        return {"thinkingLevel": "LOW"}
+    return None
+
+
 def _call(key, model, img_bytes, timeout=300, prompt=None, mime='application/json',
-          thinking=None, data_mime='image/jpeg'):
-    b64 = base64.b64encode(img_bytes).decode()
+          thinking=None, data_mime='image/jpeg', system_instruction=None, response_schema=None):
+    model = model.removeprefix('models/')
+    parts = [{"text": prompt or build_prompt()}]
+    if img_bytes is not None:
+        b64 = base64.b64encode(img_bytes).decode()
+        parts.append({"inline_data": {"mime_type": data_mime, "data": b64}})
     gen = {"temperature": 0}
     if mime:
         gen["responseMimeType"] = mime
-    if thinking is not None:
-        gen["thinkingConfig"] = {"thinkingBudget": thinking}   # 0 = بلا تفكير (أسرع بكثير)
+    if response_schema is not None:
+        gen["responseJsonSchema"] = response_schema
+    thinking_config = _thinking_config(model, thinking)
+    if thinking_config:
+        gen["thinkingConfig"] = thinking_config
     body = {
-        "contents": [{"parts": [
-            {"text": prompt or build_prompt()},
-            {"inline_data": {"mime_type": data_mime, "data": b64}},
-        ]}],
+        "contents": [{"parts": parts}],
         "generationConfig": gen,
     }
-    url = ENDPOINT.format(model=model, key=urllib.parse.quote(key))
+    if system_instruction:
+        body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+    url = ENDPOINT.format(model=urllib.parse.quote(model, safe=''))
     req = urllib.request.Request(url, data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json",
+                                          "x-goog-api-key": key})
     r = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
-    txt = r['candidates'][0]['content']['parts'][0]['text']
+    candidate = r['candidates'][0]
+    if (img_bytes is None or mime is None) and candidate.get('finishReason', 'STOP') != 'STOP':
+        raise ValueError('انتهت الاستجابة قبل اكتمال النص.')
+    txt = ''.join(part.get('text', '') for part in candidate['content']['parts']
+                  if not part.get('thought'))
     return json.loads(txt) if mime == 'application/json' else txt
 
 
@@ -180,80 +212,221 @@ def _call(key, model, img_bytes, timeout=300, prompt=None, mime='application/jso
 _dead_models = set()
 
 
+_model_lock = Lock()
+_working_models = {}
+_unavailable_until = {}
+_cooldown_seconds = {429: 60, 503: 45, 404: 300}
+
+
+class ModelsCoolingDown(RuntimeError):
+    """كل النماذج المحددة تنتظر انتهاء المهلة بعد عطل مؤقت."""
+
+    def __init__(self, seconds):
+        super().__init__(f'نماذج Gemini غير متاحة حالياً. أعد المحاولة بعد نحو {seconds} ثانية.')
+
+
 def reset_dead_models():
-    _dead_models.clear()
+    with _model_lock:
+        _dead_models.clear()
+        _working_models.clear()
+        _unavailable_until.clear()
+
+
+def _key_fingerprint(key):
+    return sha256(key.encode('utf-8')).digest()
+
+
+def _configured_text_models(models):
+    if not isinstance(models, (list, tuple)):
+        return ()
+    return tuple(dict.fromkeys(
+        model.strip().removeprefix('models/') for model in models
+        if isinstance(model, str) and model.strip().removeprefix('models/')
+    ))
+
+
+def text_model_order(key, models, operation):
+    """ابدأ بآخر نموذج نجح لنفس العملية وتجاوز النماذج المتعثّرة مؤقتاً."""
+    configured = _configured_text_models(models)
+    if not configured:
+        return ()
+    fingerprint = _key_fingerprint(key)
+    now = time.monotonic()
+    with _model_lock:
+        available = [model for model in configured
+                     if _unavailable_until.get((fingerprint, model), 0) <= now]
+        if not available:
+            earliest = min(_unavailable_until[(fingerprint, model)] for model in configured)
+            raise ModelsCoolingDown(max(1, int(earliest - now) + 1))
+        preferred = _working_models.get((fingerprint, configured, operation))
+    if preferred in available:
+        available.remove(preferred)
+        available.insert(0, preferred)
+    return available
+
+
+def note_text_model_failure(key, model, status):
+    delay = _cooldown_seconds.get(status)
+    if delay is not None:
+        with _model_lock:
+            _unavailable_until[(_key_fingerprint(key), model)] = time.monotonic() + delay
+
+
+def note_text_model_success(key, models, operation, model):
+    configured = _configured_text_models(models)
+    fingerprint = _key_fingerprint(key)
+    with _model_lock:
+        _unavailable_until.pop((fingerprint, model), None)
+        _working_models[(fingerprint, configured, operation)] = model
+
+
+def generate_text(key, model, text, system_instruction, timeout=45, *, response_mime=None, response_schema=None):
+    """يستخدم عميل Gemini لإرسال نص مع تعليمات منفصلة والاستجابة بالنوع المطلوب."""
+    return _call(key, model, None, timeout=timeout, prompt=text, mime=response_mime,
+                 thinking=0, system_instruction=system_instruction, response_schema=response_schema)
+
+
+REGISTER_REQUEST_TIMEOUT = 22
+REGISTER_RETRY_BUDGET = 50
 
 
 def extract_image(key, img_path, models, vocab=None, progress=None):
-    """يعيد dict {headers, rows} حيث كل خلية {v, c}. يتناوب النماذج:
-    خطأ الحصة (429) ⟵ تحويل فوري للنموذج التالي بلا انتظار، ويُحفظ أنه ممتلئ للجلسة.
-    أخطاء الخادم/الشبكة العابرة ⟵ محاولتان لكل نموذج بانتظار قصير."""
+    """استخراج جدول السجل مع انتقال سريع إلى النموذج التالي عند تعثر الطلب."""
     data = prepare_image_bytes(img_path)
     prompt = build_prompt(vocab)
-    last_err = None
-    queue = ([m for m in models if m not in _dead_models]
-             or list(models))          # إن امتلأ الجميع جرّبها كلها مجدداً
-    for model in queue:
-        quota_dead = False
-        for attempt in range(2):
-            try:
-                # بلا تفكير: مُقاس أسرع بكثير (دقائق ⟵ ~15ث) بنفس دقة القراءة
-                out = _call(key, model, data, prompt=prompt, thinking=0)
-                return {'headers': out.get('headers', []), 'rows': out.get('rows', []),
-                        'model': model}
-            except urllib.error.HTTPError as e:
-                last_err = f'HTTP {e.code} ({model})'
-                if e.code == 429:
-                    _dead_models.add(model)
-                    quota_dead = True
-                    if progress:
-                        progress('حصة النموذج %s ممتلئة — التحويل للاحتياطي' % model)
-                    break              # فوراً للنموذج التالي — لا انتظار على حصة ممتلئة
-                if e.code in (500, 503):
-                    time.sleep(2); continue
+    deadline = time.monotonic() + REGISTER_RETRY_BUDGET
+    error = 'حدّد نموذج استخراج سجل الصادر.'
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        file_format = {'data_mime': 'image/png'}
+    else:
+        file_format = {}
+    for model in text_model_order(key, models, 'register'):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            out = _call(key, model, data, timeout=min(REGISTER_REQUEST_TIMEOUT, remaining),
+                        prompt=prompt, thinking=0, **file_format)
+            if not isinstance(out, dict) or not isinstance(out.get('headers'), list) or not isinstance(out.get('rows'), list):
+                raise ValueError('بنية جدول غير مكتملة')
+            note_text_model_success(key, models, 'register', model)
+            return {'headers': out['headers'], 'rows': out['rows'], 'model': model}
+        except urllib.error.HTTPError as exc:
+            if exc.code not in {*_TEXT_TRANSIENT_STATUS, 404, 429}:
                 raise
-            except (urllib.error.URLError, ConnectionResetError, OSError, TimeoutError) as e:
-                last_err = str(e); time.sleep(2); continue
-            except (KeyError, ValueError, json.JSONDecodeError) as e:
-                last_err = 'parse: ' + str(e); time.sleep(1); continue
-        if not quota_dead and progress:
-            progress('النموذج %s تعثّر — التحويل للتالي' % model)
-    raise RuntimeError('فشل استخراج Gemini بعد عدة محاولات: ' + str(last_err))
+            note_text_model_failure(key, model, exc.code)
+            error = f'HTTP {exc.code} ({model})'
+        except OSError as exc:
+            error = type(exc).__name__
+        except (KeyError, IndexError, ValueError):
+            error = 'رد غير مكتمل من نموذج استخراج السجل.'
+        if progress:
+            progress('تعذّر الرد من النموذج الحالي…')
+    raise RuntimeError('تعذّر استخراج سجل الصادر: ' + error)
+
+
+TEXT_IMAGE_REQUEST_TIMEOUT = 12
+TEXT_IMAGE_RETRY_BUDGET = 30
+TEXT_ONE_PAGE_PDF_REQUEST_TIMEOUT = 16
+TEXT_ONE_PAGE_PDF_RETRY_BUDGET = 40
+TEXT_PDF_REQUEST_TIMEOUT = 110
+TEXT_PDF_RETRY_BUDGET = 200
+_TEXT_TRANSIENT_STATUS = {408, 500, 502, 503, 504}
+
+
+_OCR_PAGE_MARKER = re.compile(r'(?m)^\s*[—–-]{2,}\s*الصفحة\s+(\d+)\s*[—–-]{2,}\s*$')
+
+
+def _pdf_page_count(data):
+    import pymupdf
+
+    try:
+        with pymupdf.open(stream=data, filetype='pdf') as document:
+            return document.page_count
+    except (RuntimeError, ValueError):
+        return None
+
+
+def validate_ocr_text(text, page_count):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError('رجع النموذج بنص فارغ.')
+    text = text.strip()
+    if not page_count or page_count == 1:
+        return text
+    sections = _OCR_PAGE_MARKER.split(text)
+    starting_at_one = not sections[0].strip()
+    expected = list(range(1 if starting_at_one else 2, page_count + 1))
+    if [int(number) for number in sections[1::2]] != expected or any(
+        not section.strip() for section in sections[2 if starting_at_one else 0::2]
+    ):
+        raise ValueError(f'وصل نص غير مكتمل لملف PDF من {page_count} صفحات.')
+    if starting_at_one:
+        text = text[_OCR_PAGE_MARKER.match(text).end():].lstrip()
+    return text
 
 
 def extract_text_image(key, img_path, models, progress=None):
-    """يستخرج النص الخام من صورة أو ملف PDF (ميزة «استخراج النصوص») — نفس
-    التناوب وذاكرة النماذج الممتلئة، لكن الرد نص حر لا JSON.
-    PDF متعدّد الصفحات يُرسل كاملاً في نداء واحد ويعيد نص كل صفحاته."""
+    """ينسخ النص من صورة أو PDF، ويجرّب الاحتياطي فور تعثّر النموذج."""
     data, data_mime = prepare_file_bytes(img_path)
+    request_timeout = TEXT_IMAGE_REQUEST_TIMEOUT
+    retry_budget = TEXT_IMAGE_RETRY_BUDGET
+    page_count = None
+    prompt = TEXT_PROMPT
+    if data_mime == 'application/pdf':
+        request_timeout = TEXT_PDF_REQUEST_TIMEOUT
+        retry_budget = TEXT_PDF_RETRY_BUDGET
+        page_count = _pdf_page_count(data)
+        if page_count == 1:
+            request_timeout = TEXT_ONE_PAGE_PDF_REQUEST_TIMEOUT
+            retry_budget = TEXT_ONE_PAGE_PDF_RETRY_BUDGET
+        prompt += ('\nإذا تعددت صفحات الملف، ضع سطرًا مستقلًا بين كل صفحتين '
+                   'بصيغة «——— الصفحة 2 ———»، مع رقم الصفحة التالية. '
+                   'انقل ترتيب الصفحات كما هو. اكتب [صفحة فارغة] للصفحة الخالية تمامًا.')
+
+    operation = 'pdf' if data_mime == 'application/pdf' else 'image'
+    queue = list(text_model_order(key, models, operation))
+    if not queue:
+        raise RuntimeError('حدّد نموذج الاستخراج من إعدادات البرنامج.')
+    deadline = time.monotonic() + retry_budget
+    retry_model = None
+    retry_used = False
     last_err = None
-    queue = ([m for m in models if m not in _dead_models] or list(models))
-    for model in queue:
-        quota_dead = False
-        for attempt in range(2):
-            try:
-                # بلا تفكير: نسخ النص لا يحتاجه، والفرق هائل (مُقاس: 210ث ⟵ 12ث)
-                txt = _call(key, model, data, prompt=TEXT_PROMPT, mime=None,
-                            thinking=0, data_mime=data_mime)
-                return {'text': (txt or '').strip(), 'model': model}
-            except urllib.error.HTTPError as e:
-                last_err = f'HTTP {e.code} ({model})'
-                if e.code == 429:
-                    _dead_models.add(model)
-                    quota_dead = True
-                    if progress:
-                        progress('حصة النموذج %s ممتلئة — التحويل للاحتياطي' % model)
-                    break
-                if e.code in (500, 503):
-                    time.sleep(2); continue
+    while queue:
+        model = queue.pop(0)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            txt = _call(key, model, data, timeout=min(request_timeout, remaining),
+                        prompt=prompt, mime=None, thinking=0, data_mime=data_mime)
+            txt = validate_ocr_text(txt, page_count)
+            note_text_model_success(key, models, operation, model)
+            return {'text': txt, 'model': model}
+        except urllib.error.HTTPError as exc:
+            last_err = f'HTTP {exc.code} ({model})'
+            if exc.code in _cooldown_seconds:
+                note_text_model_failure(key, model, exc.code)
+            elif exc.code in _TEXT_TRANSIENT_STATUS:
+                retry_model = retry_model or model
+            else:
                 raise
-            except (urllib.error.URLError, ConnectionResetError, OSError, TimeoutError) as e:
-                last_err = str(e); time.sleep(2); continue
-            except (KeyError, ValueError) as e:
-                last_err = 'parse: ' + str(e); time.sleep(1); continue
-        if not quota_dead and progress:
-            progress('النموذج %s تعثّر — التحويل للتالي' % model)
-    raise RuntimeError('فشل استخراج النص بعد عدة محاولات: ' + str(last_err))
+        except OSError as exc:
+            last_err = f'{type(exc).__name__}: {exc}'
+            retry_model = retry_model or model
+        except (IndexError, KeyError, ValueError) as exc:
+            last_err = f'استجابة غير مكتملة ({model}): {exc}'
+
+        if queue:
+            if progress:
+                progress('جارٍ تجربة نموذج الاستخراج الاحتياطي…')
+        elif retry_model and not retry_used and deadline - time.monotonic() > 0.75:
+            queue.append(retry_model)
+            retry_used = True
+            if progress:
+                progress('جارٍ إعادة المحاولة بعد تعثّر الاتصال…')
+            time.sleep(0.5)
+
+    raise RuntimeError('تعذّر استخراج النص: ' + str(last_err))
 
 
 def cell_value(cell):

@@ -3,3 +3,4 @@ openpyxl>=3.1
 pillow>=10
 pywin32>=306
 pytest>=8
+PyMuPDF>=1.24,<2

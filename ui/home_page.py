@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""الشاشة الرئيسية: خلفية تركوازية + مخطوطة بيضاء + بطاقتا ميزتين (أيقونة + اسم).
+"""الشاشة الرئيسية: خلفية تركوازية + مخطوطة بيضاء + بطاقات الأدوات (أيقونة واسم).
 جمالياً: بطاقات بيضاء عائمة بحافة ليمونية سفلية تتوهج، ترتفع قليلاً عند المرور."""
 import os
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
@@ -22,7 +22,7 @@ class FeatureCard(QFrame):
         self.setObjectName('featcard')
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(268, 200)
+        self.setFixedSize(207, 184)
         self._base_shadow()
         v = QVBoxLayout(self); v.setAlignment(Qt.AlignCenter); v.setSpacing(16)
         icon = QLabel(); icon.setAlignment(Qt.AlignCenter)
@@ -62,7 +62,7 @@ class FeatureCard(QFrame):
 
 
 class HomePage(QWidget):
-    featureRequested = Signal(str)      # 'sadir' أو 'text'
+    featureRequested = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -95,14 +95,17 @@ class HomePage(QWidget):
         v.addWidget(title)
         v.addSpacing(30)
 
-        row = QHBoxLayout(); row.setSpacing(34); row.setAlignment(Qt.AlignCenter)
+        row = QHBoxLayout(); row.setSpacing(20); row.setAlignment(Qt.AlignCenter)
         self.card_sadir = FeatureCard('ic_sadir.png', 'سجل الصادر')
         self.card_text = FeatureCard('ic_text.png', 'استخراج النصوص')
         self.card_share = FeatureCard('ic_share.png', 'مشاركة الملفات')
+        self.card_archive = FeatureCard('ic_archive.png', 'أرشيف النهج')
         self.card_sadir.clicked.connect(lambda: self.featureRequested.emit('sadir'))
         self.card_text.clicked.connect(lambda: self.featureRequested.emit('text'))
         self.card_share.clicked.connect(lambda: self.featureRequested.emit('share'))
         row.addWidget(self.card_sadir); row.addWidget(self.card_text)
+        self.card_archive.clicked.connect(lambda: self.featureRequested.emit('archive'))
+        row.addWidget(self.card_archive)
         row.addWidget(self.card_share)
         v.addLayout(row)
 

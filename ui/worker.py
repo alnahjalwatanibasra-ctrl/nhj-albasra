@@ -17,6 +17,7 @@ class ExtractWorker(QThread):
         self.images, self.reference = list(images), reference
         self.prev_register, self.word_folder = prev_register, word_folder
         self.cancel = threading.Event()
+        self.page_results = {}
 
     def stop(self):
         self.cancel.set()
@@ -29,12 +30,15 @@ class ExtractWorker(QThread):
                                settings=settings,
                                progress=self.progressed.emit,
                                cache_path=None,
+                               page_results=self.page_results,
                                cancel=self.cancel)
             res['phone_suggestions'] = []
             self.finished_ok.emit(res)          # الجدول يظهر فوراً
             sugs = self._suggest_phones(res)    # فهرسة Word (قد تطول أول مرة) في الخلفية
             if sugs and not self.cancel.is_set():
                 self.phones_ready.emit(sugs)
+        except config.KeyFileError as exc:
+            self.failed.emit(str(exc))
         except pipeline.CancelledError:
             self.failed.emit('CANCELLED')
         except Exception:

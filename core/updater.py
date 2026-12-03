@@ -1,9 +1,16 @@
 # -*- coding: utf-8 -*-
 """التحديث التلقائي عبر GitHub Releases:
 version.json يحمل {version, url, notes} — التطبيق يقارن، ينزّل الـ exe الجديد،
-ويستبدل نفسه بسكربت bat يعمل بعد إغلاقه ثم يعيد تشغيله.
+ويستبدل نفسه بعد إغلاقه ثم يعيد تشغيله.
 (أُزيل دعم Google Drive نهائياً — GitHub هو المصدر الوحيد.)"""
-import json, os, re, sys, tempfile, subprocess, urllib.request
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
 
 
 def parse_ver(s):
@@ -110,42 +117,143 @@ def download(url, progress=None, timeout=60):
     return dest
 
 
-def apply_and_restart(new_exe_path):
-    """يكتب سكربت استبدال يعيد محاولة نسخ الـ exe الجديد حتى يتحرّر قفل الملف
-    (نسخة الملف الواحد تبقى قافلة نفسها ثانيةً بعد الإغلاق)، ثم يعيد التشغيل.
-    المستدعي يجب أن يُنهي التطبيق فوراً (os._exit) بعد النداء."""
+_INSTALL_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+$source = $env:NHJ_UPDATE_SOURCE
+$target = $env:NHJ_UPDATE_TARGET
+$log = $env:NHJ_UPDATE_LOG
+$guiId = [int]$env:NHJ_UPDATE_GUI_PID
+$control = $env:NHJ_UPDATE_CONTROL
+Get-ChildItem Env:NHJ_UPDATE_* | Remove-Item
+
+function Write-UpdateLog($message) {
+    try {
+        $line = "[{0}] {1}`r`n" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $message
+        [IO.File]::AppendAllText($log, $line, [Text.Encoding]::UTF8)
+    } catch {}
+}
+
+function Stop-BackgroundSharing {
+    $request = [Net.WebRequest]::Create($control)
+    $request.Proxy = $null
+    $request.AllowAutoRedirect = $false
+    $request.Method = 'POST'
+    $request.ContentType = 'application/json'
+    $request.Timeout = 4000
+    $request.ReadWriteTimeout = 4000
+    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress @{exe = $target}))
+    $request.ContentLength = $bytes.Length
+    try {
+        $stream = $request.GetRequestStream()
+        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        $response = $request.GetResponse()
+        try {
+            $reader = [IO.StreamReader]::new($response.GetResponseStream())
+            try { $reply = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+        } finally { $response.Dispose() }
+        if ($reply.ok -ne $true) { throw 'رد غير صالح من خدمة المشاركة.' }
+    } catch {
+        $errorInfo = $_.Exception
+        while ($errorInfo.InnerException -and $errorInfo -isnot [Net.WebException]) {
+            $errorInfo = $errorInfo.InnerException
+        }
+        if ($errorInfo -is [Net.WebException]) {
+            if ($errorInfo.Status -eq [Net.WebExceptionStatus]::ConnectFailure) { return }
+            if ($errorInfo.Response) {
+                $status = [int]$errorInfo.Response.StatusCode
+                $errorInfo.Response.Dispose()
+                if ($status -eq 409) { throw 'هناك مشاركة أو تنزيل جارٍ. أعد التحديث بعد اكتماله.' }
+                if ($status -eq 404) { throw 'خدمة المشاركة تعمل بإصدار قديم لا يدعم إغلاقها للتحديث.' }
+            }
+        }
+        throw
+    }
+}
+
+if ([Console]::ReadLine() -ne 'install') {
+    Remove-Item -LiteralPath $source -Force -ErrorAction SilentlyContinue
+    exit 0
+}
+
+$staged = "$target.$([Guid]::NewGuid().ToString('N')).update"
+$backup = "$staged.previous"
+$rollback = "$staged.failed"
+$restoreFailed = $false
+try {
+    $gui = Get-Process -Id $guiId -ErrorAction SilentlyContinue
+    if ($gui -and -not $gui.WaitForExit(20000)) { throw 'لم تُغلق نافذة التطبيق ضمن المهلة.' }
+    [IO.File]::Copy($source, $staged)
+    Stop-BackgroundSharing
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        try {
+            [IO.File]::Replace($staged, $target, $backup, $true)
+            break
+        } catch {
+            if ($attempt -eq 19 -or [IO.File]::Exists($backup)) { throw }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    Start-Sleep -Seconds 2
+    Start-Process -FilePath $target
+    Write-UpdateLog 'اكتمل استبدال الملف التنفيذي وطلب تشغيله.'
+    Remove-Item -LiteralPath $source, $backup -Force -ErrorAction SilentlyContinue
+} catch {
+    $reason = $_.Exception.Message
+    if ([IO.File]::Exists($backup)) {
+        try {
+            if ([IO.File]::Exists($target)) {
+                [IO.File]::Replace($backup, $target, $rollback, $true)
+            } else {
+                [IO.File]::Move($backup, $target)
+            }
+        } catch {
+            $restoreFailed = $true
+            $reason += "`r`nتعذّر إرجاع النسخة السابقة: $backup`r`n" + $_.Exception.Message
+        }
+    }
+    Write-UpdateLog "تعذر التثبيت. $reason | الملف المنزّل: $source"
+    if (-not $restoreFailed -and (-not $gui -or $gui.HasExited)) {
+        try { Start-Process -FilePath $target } catch {
+            Write-UpdateLog ("تعذرت إعادة تشغيل التطبيق: " + $_.Exception.Message)
+        }
+    }
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][Windows.Forms.MessageBox]::Show(
+        "تعذّر تثبيت تحديث نهج البصرة.`r`n$reason`r`n`r`nسجل التحديث:`r`n$log",
+        'تحديث نهج البصرة', 'OK', 'Warning')
+    exit 1
+} finally {
+    Remove-Item -LiteralPath $staged, $rollback -Force -ErrorAction SilentlyContinue
+}
+exit 0
+"""
+
+
+def apply_and_restart(new_exe_path, close, log_path):
+    """Start the installer only after the window accepts a normal close."""
     if not getattr(sys, 'frozen', False):
         raise RuntimeError('الاستبدال الذاتي متاح في نسخة exe فقط')
-    target = sys.executable
-    bat = os.path.join(tempfile.gettempdir(), 'nhj_update.bat')
-    # حلقة إعادة نسخ: تنجح فور تحرّر قفل الـ exe (حتى 90 محاولة/90 ثانية)،
-    # ثم تأخير استقرار قبل التشغيل (يمنع خطأ «تعذّر تحميل Python DLL» عند إعادة
-    # التشغيل الفورية — النظام/مكافح الفيروسات يحتاج ثوانيَ لإنهاء الملف الجديد).
-    script = (
-        '@echo off\r\n'
-        'set /a tries=0\r\n'
-        ':retry\r\n'
-        'copy /y "{new}" "{target}" >NUL 2>&1\r\n'
-        'if not errorlevel 1 goto settle\r\n'
-        'set /a tries+=1\r\n'
-        'if %tries% geq 90 goto giveup\r\n'
-        'timeout /t 1 /nobreak >NUL\r\n'
-        'goto retry\r\n'
-        ':settle\r\n'
-        'timeout /t 2 /nobreak >NUL\r\n'          # استقرار الملف قبل التشغيل
-        'set "_MEIPASS2="\r\n'                     # تنظيف متغيّر التغليف المسرّب (سبب خطأ DLL)
-        'set "_PYI_APPLICATION_HOME_DIR="\r\n'
-        'set "_PYI_ARCHIVE_FILE="\r\n'
-        'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
-        'start "" "{target}"\r\n'
-        ':giveup\r\n'
-        'del /f /q "{new}" >NUL 2>&1\r\n'
-        'del /f /q "%~f0" >NUL 2>&1\r\n'
-    ).format(new=new_exe_path, target=target)
-    with open(bat, 'w', encoding='utf-8') as f:
-        f.write(script)
-    # بيئة نظيفة: نزيل كل متغيّرات التغليف (_MEI*/_PYI*) حتى لا يرثها الـ exe الجديد
-    clean_env = {k: v for k, v in os.environ.items()
-                 if not (k.startswith('_MEI') or k.startswith('_PYI'))}
-    subprocess.Popen(['cmd', '/c', bat], close_fds=True, env=clean_env,
-                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS)
+    from .sharing.daemon import CONTROL_HOST, CONTROL_PORT
+
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith(('_MEI', '_PYI'))}
+    env.update(
+        NHJ_UPDATE_SOURCE=os.path.abspath(new_exe_path),
+        NHJ_UPDATE_TARGET=sys.executable,
+        NHJ_UPDATE_LOG=os.path.abspath(log_path),
+        NHJ_UPDATE_GUI_PID=str(os.getpid()),
+        NHJ_UPDATE_CONTROL=f'http://{CONTROL_HOST}:{CONTROL_PORT}/stop-for-update',
+    )
+    script = base64.b64encode(_INSTALL_SCRIPT.encode('utf-16le')).decode('ascii')
+    powershell = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'),
+                              'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    process = subprocess.Popen(
+        [powershell, '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', script],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True, env=env, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    with process.stdin as instructions:
+        if not close():
+            return False
+        instructions.write(b'install\n')
+    return True

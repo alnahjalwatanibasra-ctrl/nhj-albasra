@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """الإعدادات: المفتاح المشترك، قوائم الاستبدال، تنسيقات — تُحفظ في settings.json."""
-import json, os, sys
+import json, os, re, sys
 
 # داخل exe المجمّد: الملفات القابلة للكتابة (الإعدادات، الجلسة، الكاش) في AppData
 # حتى يبقى ملف exe وحيداً نظيفاً على سطح المكتب بلا ملفات متناثرة حوله
@@ -22,11 +22,18 @@ SETTINGS_PATH = os.path.join(APP_DIR, 'settings.json')
 
 from .version import MANIFEST_URL as _DEFAULT_MANIFEST_URL
 
+DEFAULT_GEMINI_MODELS = (
+    "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-flash-latest",
+    "gemini-3.1-flash-lite", "gemini-flash-lite-latest",
+)
+DEFAULT_RAW_OCR_MODELS = (
+    "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite",
+)
+
 DEFAULTS = {
-    "gemini_key": "",
+    "key_file": "",
     "device_name": "",
-    "gemini_models": ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-flash-latest",
-                      "gemini-3.1-flash-lite", "gemini-flash-lite-latest"],
+    "gemini_models": list(DEFAULT_GEMINI_MODELS),
     "arabic_numerals": True,          # مخرجات بالأرقام العربية ٠١٢
     # استبدالات مصطلحات الموضوع (تُطبّق تلقائياً)
     "subject_replacements": {
@@ -55,14 +62,25 @@ def load_settings():
             s.update(json.load(open(SETTINGS_PATH, encoding='utf-8')))
         except Exception:
             pass
+    s.pop("gemini_key", None)
     # تنظيف ذاتي: رابط تحديث موروث غير صالح يُهمَل بدل أن يعطّل التحديث بصمت
     if not is_valid_manifest_override(s.get('update_manifest_url')):
         s['update_manifest_url'] = ''
     return s
 
 
+def raw_ocr_models(settings):
+    """استخدم نماذج القراءة الخفيفة مع الإعداد الافتراضي، واحترم ترتيب المستخدم المخصّص."""
+    models = settings.get('gemini_models')
+    if not isinstance(models, (list, tuple)) or not models or tuple(models) == DEFAULT_GEMINI_MODELS:
+        return DEFAULT_RAW_OCR_MODELS
+    return models
+
+
 def save_settings(s):
-    json.dump(s, open(SETTINGS_PATH, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    public_settings = {name: value for name, value in s.items() if name != 'gemini_key'}
+    with open(SETTINGS_PATH, 'w', encoding='utf-8') as output:
+        json.dump(public_settings, output, ensure_ascii=False, indent=2)
 
 
 def is_valid_manifest_override(url):
@@ -81,20 +99,38 @@ def manifest_url(settings=None):
     return _DEFAULT_MANIFEST_URL
 
 
+class KeyFileError(ValueError):
+    """خطأ في اختيار ملف مفتاح API أو قراءته."""
+
+
+def get_key_file(settings=None):
+    settings = load_settings() if settings is None else settings
+    value = settings.get('key_file')
+    return value.strip() if isinstance(value, str) else ''
+
+
+def read_key_file(path):
+    try:
+        with open(path, encoding='utf-8-sig') as source:
+            contents = source.read(1025)
+    except (OSError, ValueError):
+        raise KeyFileError('تعذّرت قراءة ملف مفتاح API. أعد اختياره من الإعدادات.') from None
+    key = contents.strip()
+    if len(contents) > 1024 or not key or any(char.isspace() for char in key):
+        raise KeyFileError('ضع مفتاح API واحدًا فقط في الملف النصي.')
+    return key
+
+
+def read_gemini_key_file(path):
+    key = read_key_file(path)
+    if not re.fullmatch(r'(?:AIza[A-Za-z0-9_-]{35}|AQ\.[A-Za-z0-9_-]{40,100})', key):
+        raise KeyFileError('الملف المختار لا يحتوي على مفتاح Gemini صالح من حيث الصيغة.')
+    return key
+
+
 def get_key(settings=None):
-    """المفتاح: من settings أو من ملف gemini_key.txt بجانب البرنامج."""
-    settings = settings or load_settings()
-    if settings.get('gemini_key'):
-        return settings['gemini_key'].strip()
-    # الأولوية: مفتاح الإعدادات ⟵ ملف بجانب exe (تجاوز اختياري) ⟵ المفتاح المضمّن داخل البرنامج
-    embedded = os.path.join(getattr(sys, '_MEIPASS', APP_DIR), 'assets', 'keys', 'gemini_key.txt')
-    for p in (os.path.join(EXE_DIR, 'gemini_key.txt'),
-              os.path.join(APP_DIR, 'gemini_key.txt'),
-              embedded,
-              r'C:\Users\ABR ALSHARQ\Desktop\ser\gemini_key.txt'):
-        if os.path.exists(p):
-            return open(p, encoding='utf-8').read().strip()
-    return ""
+    path = get_key_file(settings)
+    return read_gemini_key_file(path) if path else ''
 
 
 def device_name(settings=None):

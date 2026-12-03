@@ -2,7 +2,7 @@
 """المحرّك الكامل (قائم على الأدوار): صور → Gemini → أدوار الأعمدة → مطابقة المرجع → تصحيحات → ترقيم.
 يعالج كل صورة بعناوينها هي ويربط كل عمود بدوره، فلا تختلّ المحاذاة مع اختلاف العناوين بين الصور."""
 import json as _json, os as _os
-from . import config, gemini_ocr, reference, corrections
+from . import config, gemini_ocr, reference, corrections, document_provider
 from .reference import norm
 
 
@@ -46,7 +46,7 @@ def detect_roles(headers):
     return roles
 
 
-def _extract(image_paths, key, models, progress, cache_path, vocab=None, cancel=None):
+def _extract(image_paths, key, models, progress, cache_path, vocab=None, cancel=None, page_results=None, connection=None):
     """يعيد قائمة صفوف بالأدوار: كل صف {role: (value, conf)} + '_page' فهرس صفحته."""
     if cache_path and _os.path.exists(cache_path):
         if progress: progress('تحميل الاستخراج المخزّن')
@@ -54,7 +54,8 @@ def _extract(image_paths, key, models, progress, cache_path, vocab=None, cancel=
     else:
         # الصور تُستخرج بالتوازي — زمن الدفعة ≈ زمن أبطأ صورة لا مجموعها
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        pages = [None] * len(image_paths)
+        page_results = {} if page_results is None else page_results
+        pages = [page_results.get(index) for index in range(len(image_paths))]
         if progress and len(image_paths) > 1:
             progress('استخراج %d صور بالتوازي...' % len(image_paths))
 
@@ -62,19 +63,29 @@ def _extract(image_paths, key, models, progress, cache_path, vocab=None, cancel=
             if cancel is not None and cancel.is_set():
                 raise CancelledError()
             if progress: progress('استخراج الصورة %d/%d' % (idx + 1, len(image_paths)))
-            return idx, gemini_ocr.extract_image(key, img, models, vocab=vocab,
-                                                 progress=progress)
+            if connection is not None:
+                return idx, document_provider.extract_register(connection, img, models, vocab, progress)
+            return idx, gemini_ocr.extract_image(key, img, models, vocab=vocab, progress=progress)
+        failures = []
         with ThreadPoolExecutor(max_workers=min(3, max(1, len(image_paths)))) as ex:
-            futs = [ex.submit(_work, i, img) for i, img in enumerate(image_paths)]
-            done = 0
-            for f in as_completed(futs):
-                idx, res = f.result()
-                pages[idx] = res
+            futures = {ex.submit(_work, i, img): i for i, img in enumerate(image_paths) if pages[i] is None}
+            done = len(image_paths) - len(futures)
+            for future in as_completed(futures):
+                try:
+                    idx, res = future.result()
+                except CancelledError:
+                    raise
+                except Exception as exc:
+                    failures.append((futures[future], exc))
+                    continue
+                pages[idx] = page_results[idx] = res
                 done += 1
                 if progress and len(image_paths) > 1:
                     progress('اكتملت %d من %d صور' % (done, len(image_paths)))
         if cancel is not None and cancel.is_set():
             raise CancelledError()
+        if failures:
+            raise min(failures, key=lambda item: item[0])[1]
         if cache_path:
             _json.dump(pages, open(cache_path, 'w', encoding='utf-8'), ensure_ascii=False)
 
@@ -153,14 +164,16 @@ def cleanup_ditto(ext):
 
 
 def run(image_paths, reference_path, prev_register_path=None,
-        settings=None, progress=None, cache_path=None, cancel=None):
+        settings=None, progress=None, cache_path=None, cancel=None, page_results=None):
     settings = settings or config.load_settings()
-    key = config.get_key(settings)
+    has_cache = bool(cache_path and _os.path.exists(cache_path))
+    connection = None if has_cache else document_provider.resolve(settings)
     models = settings['gemini_models']
     ref = reference.Reference(reference_path) if reference_path else None
 
     vocab = ref.vocab() if (ref and settings.get('vocab_in_prompt', True)) else None
-    ext = _extract(image_paths, key, models, progress, cache_path, vocab=vocab, cancel=cancel)
+    ext = _extract(image_paths, '', models, progress, cache_path, vocab=vocab, cancel=cancel,
+                   page_results=page_results, connection=connection)
     ext = sort_pages_by_numbers(ext)   # قبل معالجة الديتو — التكرار يتبع الترتيب الحقيقي
     ext = cleanup_ditto(ext)
 

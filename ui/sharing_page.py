@@ -250,8 +250,20 @@ class SharingPage(QWidget):
         self._tiles = []
         self._timer = QTimer(self); self._timer.setInterval(4000)
         self._timer.timeout.connect(self._refresh_incoming)
-        self._timer.start()
         self.refresh()
+
+    def busy(self):
+        return any(worker is not None and worker.isRunning() for worker in (
+            getattr(self, '_dw', None), getattr(self, '_rw', None),
+        ))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._timer.start()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
 
     # -- المشاركة --
     def add_files(self, paths):
@@ -377,9 +389,13 @@ class SharingPage(QWidget):
             return
         if self.service.peers():
             self._rw = RefreshWorker(self.service)
-            self._rw.done.connect(self.refresh)
+            self._rw.done.connect(self._refresh_visible)
             self._rw.start()
         else:
+            self.refresh()
+
+    def _refresh_visible(self):
+        if self.isVisible():
             self.refresh()
 
     def _all_rows(self):
