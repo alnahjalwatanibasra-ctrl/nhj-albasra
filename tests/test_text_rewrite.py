@@ -101,6 +101,48 @@ def test_shared_gemini_sends_style_guide_and_phone_free_text(monkeypatch, settin
     assert 'الكتاب: ١٨٠ في ٢١/٩/٢٠٢٦' in cleaned
 
 
+@pytest.mark.parametrize('provider', ['google', 'openai'])
+def test_rewrite_supports_request_type_absent_from_examples(monkeypatch, settings, provider):
+    context = 'الموظفة سلمى كاظم حسن في مديرية الماء'
+    action = 'ألتمس رفع الحجز الإداري عن مخصصاتي لمدة 3 أشهر'
+    source = f'{context}. {action}.'
+    referral = (
+        'نرافق إليكم ربطاً الطلب المقدم من الموظفة (سلمى كاظم حسن) في مديرية الماء، '
+        'والتي تروم فيه الموافقة على رفع الحجز الإداري عن مخصصاتها لمدة 3 أشهر.'
+    )
+    request = {
+        'applicant': 'سلمى كاظم حسن', 'applicant_kind': 'female', 'context_evidence': context,
+        'action_evidence': action, 'subject': 'رفع الحجز الإداري', 'referral': referral,
+        'material_facts': [],
+    }
+
+    def complete(text, guide):
+        assert text == source
+        assert 'أمثلة هذا القسم مرجع للأسلوب فقط' in guide
+        assert 'وجود مثال مطابق ليس شرطًا للصياغة' in guide
+        assert 'رفع الحجز الإداري' not in guide
+        return {'requests': [request]}
+
+    if provider == 'google':
+        monkeypatch.setattr(text_rewrite.gemini_ocr, 'generate_text',
+                            lambda key, model, text, guide, **options: complete(text, guide))
+    else:
+        from arjif_archive.core.provider_selection import ExtractionConnection
+
+        monkeypatch.setattr(text_rewrite.document_provider, 'resolve',
+                            lambda settings: ExtractionConnection('openai', 'test-model', 'test-key'))
+        monkeypatch.setattr(text_rewrite.document_provider, 'complete',
+                            lambda connection, text, guide, schema: complete(text, guide))
+
+    draft = text_rewrite.rewrite_text(source)
+    assert 'م/ رفع الحجز الإداري' in draft
+    assert referral in draft
+    assert OFFICE_PREAMBLE in draft
+    request['referral'] = referral.replace('مديرية الماء', 'مديرية الكهرباء')
+    with pytest.raises(text_rewrite.RewriteError, match='جهة انتسابه'):
+        text_rewrite.rewrite_text(source)
+
+
 @pytest.mark.parametrize('retry_after,attempts,wait', [('2', 2, 2), ('40', 1, None)])
 def test_rewrite_recovers_from_single_model_overload(monkeypatch, settings, retry_after, attempts, wait):
     monkeypatch.setattr(text_rewrite.config, 'load_settings', lambda: {'gemini_models': ['model-one']})

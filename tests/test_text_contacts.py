@@ -1,3 +1,5 @@
+import pytest
+
 from core.text_contacts import ContactStore, capture_candidates, redact_phones
 
 
@@ -61,3 +63,43 @@ def test_two_explicit_shared_numbers_on_one_page_and_office_number(tmp_path):
 def test_redacts_split_number_only_under_phone_label():
     source = 'الهاتف: ٠٧٨٠/١٢٣/٤٥٦٧\nرقم الكتاب: ٠٧٨٠/١٢٣/٤٥٦٧'
     assert redact_phones(source) == 'الهاتف: \nرقم الكتاب: ٠٧٨٠/١٢٣/٤٥٦٧'
+
+
+@pytest.mark.parametrize('source', [
+    'نرافق الطلب المقدم من قبل الطالبة (مريم عادل حسن)، والتي تروم الموافقة.\nهاتف: 07800000000',
+    'نرافق الطلب المقدم من قبل\nالطالبة (مريم عادل حسن)\nهاتف: 07800000000',
+    'اسم مقدمة المعاملة مريم عادل حسن\nرقم الهاتف: 07800000000',
+    'مقدمة الطلب مريم عادل حسن\nرقم الهاتف: 07800000000',
+    'الاسم: (مريم عادل حسن / مدرسة المثال)\nهاتف: 07800000000',
+    'أنا المهندسة (مريم عادل حسن) وأطلب نقلي.\nهاتفي: 07800000000',
+    'أنا اسمي مريم عادل حسن وأطلب نقلي.\nهاتفي: 07800000000',
+    'الطالبة: (مريم عادل حسن)\nرقم الهاتف: 07800000000',
+    'الاسم:\n(مريم عادل حسن)\n07800000000',
+])
+def test_capture_applicant_with_common_ocr_name_formats(source):
+    assert list(capture_candidates(source)) == [('مريم عادل حسن', '07800000000')]
+
+
+@pytest.mark.parametrize('value', ['\nالموضوع: منح إجازة', 'غير واضح', 'غير مقروء', 'غير معلوم'])
+def test_capture_does_not_copy_a_title_or_recipient_into_an_empty_name(value):
+    document = f'اسم صاحب الطلب: {value}\nإلى السيد حسين مثال علي\nهاتف: 07800000000'
+    assert list(capture_candidates(document)) == [('', '07800000000')]
+
+
+@pytest.mark.parametrize('statement', [
+    'مقدم الطلب للحصول على إجازة',
+    'صاحب الطلب متزوج وله أولاد',
+    'مقدمة الطلب تعمل مدرسة',
+])
+def test_capture_does_not_treat_a_statement_as_the_applicant_name(statement):
+    document = f'{statement}\nهاتف: 07800000000'
+    assert list(capture_candidates(document)) == [('', '07800000000')]
+
+
+def test_reprocessing_fills_name_of_existing_pending_phone(tmp_path):
+    store = ContactStore(tmp_path / 'contacts.sqlite3')
+    source = 'طلب.png'
+    assert store.capture([(source, 'رقم الهاتف: 07800000000')]) == 1
+    assert store.entries()[0].pending
+    assert store.capture([(source, 'الطلب المقدم من قبل (مريم عادل حسن)\nهاتف: 07800000000')]) == 1
+    assert [(entry.name, entry.phone) for entry in store.entries()] == [('مريم عادل حسن', '07800000000')]

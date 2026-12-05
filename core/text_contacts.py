@@ -31,19 +31,33 @@ _OTHER_PHONE = re.compile(rf'{_PHONE_LABEL.pattern}\s+(?:(?:ال)?مكتب|(?:ا
 _LABELLED_NUMBER = re.compile(rf'^[ \t:：=/(]*(?P<number>\+?[0-9](?:{_GAP}[0-9]){{6,14}})(?!\d)')
 _LABELLED_SPLIT_NUMBER = re.compile(r'^\s*[:：=]\s*(0?7[0-9]{2}/[0-9]{3}/[0-9]{4})(?!\d)')
 _NAME_FIELD = re.compile(
-    rf'(?<!\w)(?:[اأإ]سم\s+{_APPLICANT}|{_APPLICANT}|ال[اأإ]?سم\s+(?:الثلاثي|الرباعي|الكامل)|'
-    rf'ال[اأإ]?سم|المستدعي(?:ة)?|مقدمته)(?=\s*[:：/|=\-]|\s*$)\s*[:：/|=\-]?\s*'
+    rf'(?<!\w)(?:[اأإ]سم\s+{_APPLICANT}|^{_APPLICANT}|(?:ال)?[اأإ]سم\s+(?:الثلاثي|الرباعي|الكامل)|[اأإ]سمي'
+    rf'|(?:{_APPLICANT}|ال[اأإ]سم|المستدعي(?:ة)?|مقدمته|مقدمه)(?=\s*[:：/|=\-(（]|\s*$))'
+    rf'(?!\w)\s*[:：/|=\-]?\s*'
 )
 _BODY_NAME = re.compile(
-    r'(?:(?:^|[.،؛])\s*(?:[اأإ]نّ?ن?ي|[اأإ]نا)|الطلب\s+المقدّ?م\s+من)\s+'
-    r'(?:(?:المواطن|الموظف|الطالب)(?:ة)?\s+)?'
+    r'(?:(?:^|[.،؛])\s*(?:[اأإ]نّ?ن?ي|[اأإ]نا)|الطلب\s+المقدّ?م\s+من(?:\s+قبل)?)'
+    r'(?=\s|[(（]|$)\s*'
 )
 _NAME_END = re.compile(
-    r'[|،,؛;:()\d]|\s+(?:الذي|التي|والذي|والتي|وأطلب|اطلب|أطلب|أتقدم|ارجو|أرجو|'
+    r'[.|،,؛;:()/（）\d]|\s+(?:الذي|التي|والذي|والتي|وأطلب|اطلب|أطلب|أتقدم|ارجو|أرجو|'
     r'الساکن|الساكن(?:ة)?|المنسوب(?:ة)?|العامل(?:ة)?|بشأن|بخصوص|لغرض|يروم|تروم|المحترم(?:ة)?)(?=\s|$)'
 )
-_TITLE = re.compile(r'^(?:السيد|السيدة|المواطن(?:ة)?|الموظف(?:ة)?|الطالب(?:ة)?|المهندس(?:ة)?|'
-                    r'الدكتور(?:ة)?|الأستاذ(?:ة)?)\s+')
+_APPLICANT_ROLE = r'(?:المواطن|الموظف|الطالب)(?:ة)?'
+_TITLE = re.compile(
+    rf'^(?:{_APPLICANT_ROLE}|السيد|السيدة|المهندس(?:ة)?|الدكتور(?:ة)?|الأستاذ(?:ة)?|التدريسي(?:ة)?)'
+    rf'(?=\s|[(（/:])\s*'
+)
+_STANDALONE_APPLICANT = re.compile(rf'^{_APPLICANT_ROLE}\s*[(（/:=]\s*')
+_NOT_NAME = re.compile(
+    r'\b(?:[اأإ]سمي|يرجى|كتاب|وزارة|مديرية|دائرة|محافظة|الموضوع|التوقيع|العنوان|الوظيفي|المرفقات|'
+    r'للتفضل|طلب|رقم|السيد|السيدة|تحية|مع|التقدير|والاحترام|التاريخ|مذكور|المذكور|المذكورة|'
+    r'[أا]علاه|[أا]دناه|على|[إا]لى|في|من)\b'
+)
+_NOT_NAME_START = re.compile(
+    r'^(?:غير\s+(?:مقروء|واضح|محدد|معلوم|معروف|متوفر)|لا\s+(?:يوجد|يتوفر)|'
+    r'يعمل|تعمل|يطلب|تطلب|يتقدم|تتقدم|يلتمس|تلتمس|يريد|تريد|متزوج(?:ة)?|مقيم(?:ة)?)\b'
+)
 _PAGE_BREAK = re.compile(r'\f|(?m:^\s*[—–\-]{2,}\s*(?:الصفحة|صفحة)\s+\d+\s*[—–\-]{2,}\s*$)')
 
 
@@ -56,19 +70,33 @@ def _clean_name(name):
 
 
 def _read_name(value):
+    value = _clean_name(value)
     value = _PHONE_LABEL.split(value, maxsplit=1)[0]
+    value = value.lstrip(' (/:-–—')
+    value = _TITLE.sub('', value).lstrip(' (/:-–—')
     value = _NAME_END.split(value, maxsplit=1)[0]
-    value = _clean_name(_TITLE.sub('', value.strip()).rstrip(' .-–—'))
+    value = value.strip(' .-–—')
     words = value.split()
     if not 2 <= len(words) <= 6:
         return ''
-    if any(word in {'يرجى', 'كتاب', 'وزارة', 'للتفضل', 'التوقيع', 'طلب', 'رقم', 'السيد', 'تحية'}
-           for word in words):
+    if _NOT_NAME.search(value) or _NOT_NAME_START.match(value):
         return ''
     if not all(any(ch.isalpha() and '\u0600' <= ch <= '\u06ff' for ch in word) and
                all(ch.isalpha() or unicodedata.combining(ch) for ch in word) for word in words):
         return ''
     return value
+
+
+def _name_on_line(lines, index, match):
+    value = lines[index][match.end():].strip()
+    if not value or value in ('(', '（'):
+        following = index + 1
+        if following >= len(lines) or _NAME_FIELD.search(lines[following]):
+            return None
+        value = lines[following]
+        index = following
+    name = _read_name(value)
+    return (index, name) if name else None
 
 
 def _phone_matches(line, above=''):
@@ -133,13 +161,10 @@ def _capture_pages(text):
         names = []
         phones = []
         for index, line in enumerate(lines):
-            for match in list(_NAME_FIELD.finditer(line)) + list(_BODY_NAME.finditer(line)):
-                value = line[match.end():].strip()
-                if not value and index + 1 < len(lines):
-                    value = lines[index + 1]
-                name = _read_name(value)
-                if name:
-                    names.append((index, name))
+            for match in (*_NAME_FIELD.finditer(line), *_BODY_NAME.finditer(line)):
+                candidate = _name_on_line(lines, index, match)
+                if candidate:
+                    names.append(candidate)
             above = lines[index - 1] if index else ''
             for start, _, phone in _phone_matches(line, above):
                 preceding = re.split(r'[|،,؛;]', line[:start])[-1]
@@ -151,6 +176,15 @@ def _capture_pages(text):
                     label_start = max(tags)[0] if tags else 0
                     phones.append((index, phone, bool(tags),
                                    bool(_PERSONAL_PHONE.search(preceding[label_start:]))))
+
+        if not names:
+            contact_lines = {index for index, _, _, _ in phones}
+            for index, line in enumerate(lines):
+                role = _STANDALONE_APPLICANT.match(line)
+                if role and (index in contact_lines or index + 1 in contact_lines):
+                    candidate = _name_on_line(lines, index, role)
+                    if candidate:
+                        names.append(candidate)
 
         all_names = {name for _, name in names}
         all_phones = {phone for _, phone, _, _ in phones}

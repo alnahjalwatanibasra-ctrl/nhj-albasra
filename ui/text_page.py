@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushB
                                QMessageBox, QListWidgetItem, QTabWidget, QTableWidget,
                                QTableWidgetItem, QHeaderView, QInputDialog, QLineEdit)
 from PySide6.QtGui import QIcon, QPixmap, QTextOption, QPainter, QColor, QFont
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QStandardPaths, QTimer
 from core.text_contacts import ContactStore
 from core.word_phones import norm as normalize_name
 from .start_page import DropList, IMG_EXTS, image_thumbnail
@@ -149,9 +149,13 @@ class TextPage(QWidget):
         self.btn_contact_copy.clicked.connect(self._copy_phone)
         self.btn_contact_edit = QPushButton('تعديل الاسم')
         self.btn_contact_edit.clicked.connect(self._edit_contact)
+        self.btn_contacts_export = QPushButton('تصدير القائمة إلى Excel')
+        self.btn_contacts_export.setEnabled(False)
+        self.btn_contacts_export.clicked.connect(self._export_contacts)
         row.addWidget(self.btn_contact_copy)
         row.addWidget(self.btn_contact_edit)
         row.addStretch(1)
+        row.addWidget(self.btn_contacts_export)
         layout.addLayout(row)
         self._contact_entries = []
         self.contact_search.textChanged.connect(self._filter_contacts)
@@ -172,9 +176,11 @@ class TextPage(QWidget):
         except (OSError, sqlite3.Error):
             self._contact_entries = []
             self.contact_search.setEnabled(False)
+            self.btn_contacts_export.setEnabled(False)
             self.lbl_contacts.setText('تعذّر فتح قائمة الهواتف المحفوظة على هذا الجهاز.')
             return
         self.contact_search.setEnabled(True)
+        self.btn_contacts_export.setEnabled(bool(self._contact_entries))
         self._filter_contacts()
 
     def _filter_contacts(self):
@@ -230,6 +236,38 @@ class TextPage(QWidget):
             QMessageBox.warning(self, 'قائمة الهواتف', 'تعذّر حفظ اسم صاحب الطلب.')
         else:
             self._load_contacts()
+
+    def _export_contacts(self):
+        from core.excel_export import export_contacts
+
+        dialog = QFileDialog(self, 'حفظ قائمة الهواتف')
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setNameFilter('Excel (*.xlsx)')
+        dialog.setDefaultSuffix('xlsx')
+        dialog.setDirectory(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation))
+        dialog.selectFile('قائمة الهواتف.xlsx')
+        if not dialog.exec():
+            return
+        path = dialog.selectedFiles()[0]
+        if not path.lower().endswith('.xlsx'):
+            QMessageBox.warning(self, 'قائمة الهواتف', 'اختر اسم ملف ينتهي بـ ‎.xlsx‎.')
+            return
+        try:
+            entries = self.contacts.entries()
+        except (OSError, sqlite3.Error):
+            QMessageBox.warning(self, 'قائمة الهواتف', 'تعذّر فتح قائمة الهواتف المحفوظة.')
+            return
+        if not entries:
+            self._load_contacts()
+            return
+        try:
+            export_contacts(path, entries)
+        except PermissionError:
+            QMessageBox.warning(self, 'قائمة الهواتف', 'تعذّر الحفظ. أغلق الملف إن كان مفتوحًا أو اختر موقعًا آخر.')
+        except OSError:
+            QMessageBox.warning(self, 'قائمة الهواتف', 'تعذّر حفظ ملف Excel في الموقع المحدد.')
+        else:
+            self.lbl_contacts.setText(f'صُدّر {len(entries)} سجل إلى Excel.')
 
     # -- المسح الضوئي --
     def _scan(self):
