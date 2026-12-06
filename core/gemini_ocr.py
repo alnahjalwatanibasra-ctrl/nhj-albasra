@@ -175,13 +175,14 @@ def _thinking_config(model, budget):
 
 
 def _call(key, model, img_bytes, timeout=300, prompt=None, mime='application/json',
-          thinking=None, data_mime='image/jpeg', system_instruction=None, response_schema=None):
+          thinking=None, data_mime='image/jpeg', system_instruction=None, response_schema=None,
+          temperature=0):
     model = model.removeprefix('models/')
     parts = [{"text": prompt or build_prompt()}]
     if img_bytes is not None:
         b64 = base64.b64encode(img_bytes).decode()
         parts.append({"inline_data": {"mime_type": data_mime, "data": b64}})
-    gen = {"temperature": 0}
+    gen = {"temperature": temperature}
     if mime:
         gen["responseMimeType"] = mime
     if response_schema is not None:
@@ -285,10 +286,12 @@ def note_text_model_success(key, models, operation, model):
         _working_models[(fingerprint, configured, operation)] = model
 
 
-def generate_text(key, model, text, system_instruction, timeout=45, *, response_mime=None, response_schema=None):
+def generate_text(key, model, text, system_instruction, timeout=45, *, response_mime=None,
+                  response_schema=None, temperature=0):
     """يستخدم عميل Gemini لإرسال نص مع تعليمات منفصلة والاستجابة بالنوع المطلوب."""
     return _call(key, model, None, timeout=timeout, prompt=text, mime=response_mime,
-                 thinking=0, system_instruction=system_instruction, response_schema=response_schema)
+                 thinking=None, system_instruction=system_instruction, response_schema=response_schema,
+                 temperature=temperature)
 
 
 REGISTER_REQUEST_TIMEOUT = 22

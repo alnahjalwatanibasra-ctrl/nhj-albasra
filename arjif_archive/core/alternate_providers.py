@@ -200,6 +200,89 @@ def _read_deepseek(key: str, parts: list[dict], schema: dict, system_instruction
     return _parse_result(message.get("content"), "DeepSeek")
 
 
+def _write_openai(key: str, text: str, instructions: str) -> str:
+    payload = {
+        "model": ALTERNATE_MODELS["openai"],
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": text}]}],
+        "instructions": instructions,
+        "store": False,
+        "max_output_tokens": MAX_OUTPUT_TOKENS,
+    }
+    result = post_json(
+        "https://api.openai.com/v1/responses", payload,
+        {"Authorization": f"Bearer {key}"}, "OpenAI",
+    )
+    if result.get("error"):
+        raise RuntimeError("أبلغت خدمة OpenAI عن تعذّر إعادة الصياغة.")
+    status = result.get("status")
+    if status == "incomplete":
+        raise ProviderResponseError("لم يصل رد OpenAI كاملاً.")
+    if not isinstance(status, str) or not status:
+        raise ProviderResponseError("تعذّر تحديد حالة رد OpenAI.")
+    if status != "completed":
+        raise RuntimeError("لم يكتمل رد OpenAI على النص.")
+    blocks = [
+        block for item in _response_blocks(result.get("output"), "OpenAI") if item.get("type") == "message"
+        for block in _response_blocks(item.get("content"), "OpenAI")
+    ]
+    return _text_from_blocks(blocks, "output_text", "OpenAI")
+
+
+def _write_claude(key: str, text: str, instructions: str) -> str:
+    payload = {
+        "model": ALTERNATE_MODELS["anthropic"],
+        "messages": [{"role": "user", "content": text}],
+        "system": instructions,
+        "max_tokens": MAX_OUTPUT_TOKENS,
+    }
+    result = post_json(
+        "https://api.anthropic.com/v1/messages", payload,
+        {"x-api-key": key, "anthropic-version": "2023-06-01"}, "Claude",
+    )
+    if result.get("type") == "error" or result.get("error"):
+        raise RuntimeError("أبلغت خدمة Claude عن تعذّر إعادة الصياغة.")
+    reason = result.get("stop_reason")
+    if reason in ("max_tokens", "model_context_window_exceeded") or not isinstance(reason, str) or not reason:
+        raise ProviderResponseError("لم يصل رد Claude كاملاً.")
+    if reason != "end_turn":
+        raise RuntimeError("لم يكتمل رد Claude على النص.")
+    return _text_from_blocks(_response_blocks(result.get("content"), "Claude"), "text", "Claude")
+
+
+def _write_deepseek(key: str, text: str, instructions: str) -> str:
+    payload = {
+        "model": ALTERNATE_MODELS["deepseek"],
+        "messages": [
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": text},
+        ],
+        "max_tokens": MAX_OUTPUT_TOKENS,
+    }
+    result = post_json(
+        "https://api.deepseek.com/chat/completions", payload,
+        {"Authorization": f"Bearer {key}"}, "DeepSeek",
+    )
+    if result.get("error"):
+        raise RuntimeError("أبلغت خدمة DeepSeek عن تعذّر إعادة الصياغة.")
+    choices = _response_blocks(result.get("choices"), "DeepSeek")
+    if not choices:
+        raise ProviderResponseError("لم يتضمّن رد DeepSeek نصًا.")
+    reason = choices[0].get("finish_reason")
+    if reason == "length" or not isinstance(reason, str) or not reason:
+        raise ProviderResponseError("لم يصل رد DeepSeek كاملاً.")
+    if reason != "stop":
+        raise RuntimeError("لم يكتمل رد DeepSeek على النص.")
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        raise ProviderResponseError("تعذّرت قراءة رد DeepSeek.")
+    if message.get("refusal"):
+        raise RuntimeError("لم تسمح خدمة DeepSeek بإعادة صياغة النص.")
+    answer = message.get("content")
+    if not isinstance(answer, str) or not answer.strip():
+        raise ProviderResponseError("لم يُرجع DeepSeek نصًا.")
+    return answer
+
+
 def read_pages(provider: str, key: str, parts: list[dict], schema: dict, *, system_instruction: str = "") -> dict:
     """Translate the shared extraction request to the selected provider's API."""
     reader = {
@@ -211,3 +294,16 @@ def read_pages(provider: str, key: str, parts: list[dict], schema: dict, *, syst
     if reader is None:
         raise ValueError("مزوّد الاستخراج غير مدعوم.")
     return reader(key, parts, _standard_schema(schema), system_instruction)
+
+
+def write_text(provider: str, key: str, text: str, instructions: str) -> str:
+    """Send only the user's text and instruction file, returning plain model text."""
+    writer = {
+        "openai": _write_openai,
+        "anthropic": _write_claude,
+        "claude": _write_claude,
+        "deepseek": _write_deepseek,
+    }.get(provider)
+    if writer is None:
+        raise ValueError("مزوّد إعادة الصياغة غير مدعوم.")
+    return writer(key, text, instructions)

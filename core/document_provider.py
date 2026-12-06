@@ -3,7 +3,7 @@ from base64 import b64encode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from arjif_archive.core.alternate_providers import read_pages
+from arjif_archive.core.alternate_providers import read_pages, write_text
 from arjif_archive.core.provider_selection import ExtractionConnection, read_connection
 
 from . import config, gemini_ocr
@@ -46,6 +46,10 @@ def complete(connection, text, instructions, schema, *, image=None):
         data, mime = image
         parts.append({'inline_data': {'mime_type': mime, 'data': b64encode(data).decode('ascii')}})
     return read_pages(connection.provider, connection.key, parts, schema, system_instruction=instructions)
+
+
+def complete_text(connection, text, instructions):
+    return write_text(connection.provider, connection.key, text, instructions)
 
 
 def _alternate_ocr(connection, path):

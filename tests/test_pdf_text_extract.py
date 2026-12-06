@@ -118,7 +118,7 @@ def test_ocr_partial_model_response_is_not_treated_as_complete(monkeypatch):
         G._call('test-key', 'model', b'%PDF', mime=None, data_mime='application/pdf')
 
 
-def test_generate_text_requests_json_and_uses_gemini_3_thinking_level(monkeypatch):
+def test_generate_text_does_not_add_a_thinking_level_unless_requested_elsewhere(monkeypatch):
     import json
     captured = {}
 
@@ -134,7 +134,7 @@ def test_generate_text_requests_json_and_uses_gemini_3_thinking_level(monkeypatc
     monkeypatch.setattr(G.urllib.request, 'urlopen', respond)
     assert G.generate_text('test-key', 'models/gemini-3.5-flash-lite', 'input', 'system',
                            response_mime='application/json') == {'name': 'EXAMPLE'}
-    assert captured['generationConfig']['thinkingConfig'] == {'thinkingLevel': 'MINIMAL'}
+    assert 'thinkingConfig' not in captured['generationConfig']
     assert captured['generationConfig']['responseMimeType'] == 'application/json'
 
 

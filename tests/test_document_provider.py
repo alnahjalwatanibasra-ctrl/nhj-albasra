@@ -41,20 +41,20 @@ def test_rewrite_uses_alternate_provider_with_only_current_text_and_instructions
     keyfile.write_text('sk-proj-example-local-test', encoding='utf-8')
     monkeypatch.setattr(config, 'load_settings', lambda: {'key_file': str(keyfile)})
     seen = []
+    results = iter(['طلب أول كما أعاده النموذج.', 'طلب ثان كما أعاده النموذج.'])
+    with text_rewrite.GUIDE_PATH.open('r', encoding='utf-8-sig', newline='') as guide_file:
+        guide = guide_file.read()
 
-    def read_pages(provider, key, parts, schema, *, system_instruction):
-        seen.append((provider, parts))
-        assert 'طلبات الإحالة' in system_instruction or 'صياغة المسودة' in system_instruction
-        assert 'requests' in schema['properties']
-        return {'requests': []}
+    def write_text(provider, key, text, instructions):
+        seen.append((provider, text, instructions))
+        assert instructions == guide
+        assert key == 'sk-proj-example-local-test'
+        return next(results)
 
-    def render(data, source):
-        assert data == {'requests': []}
-        return source
-
-    monkeypatch.setattr(document_provider, 'read_pages', read_pages)
-    monkeypatch.setattr(text_rewrite, '_render_requests', render)
-    assert text_rewrite.rewrite_text('نص المعاملة الأولى') == 'نص المعاملة الأولى'
-    assert text_rewrite.rewrite_text('نص المعاملة الثانية') == 'نص المعاملة الثانية'
-    assert seen == [('openai', [{'text': 'نص المعاملة الأولى'}]),
-                    ('openai', [{'text': 'نص المعاملة الثانية'}])]
+    monkeypatch.setattr(document_provider, 'write_text', write_text)
+    first = text_rewrite.rewrite_text('نص المعاملة الأولى')
+    second = text_rewrite.rewrite_text('نص المعاملة الثانية')
+    assert first == 'طلب أول كما أعاده النموذج.'
+    assert second == 'طلب ثان كما أعاده النموذج.'
+    assert seen == [('openai', 'نص المعاملة الأولى', guide),
+                    ('openai', 'نص المعاملة الثانية', guide)]

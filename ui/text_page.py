@@ -91,6 +91,7 @@ class TextPage(QWidget):
         self.tabs = QTabWidget()
         self.txt = self._editor('النص المستخرج سيظهر هنا.')
         self.draft = self._editor('اضغط «إعادة صياغة» لإعداد مسودة الطلب.')
+        self.draft.setReadOnly(False)
         self.contacts_tab = self._build_contacts_tab()
         self.tabs.addTab(self.txt, 'النص المستخرج')
         self.tabs.addTab(self.draft, 'المسودة')
@@ -488,7 +489,7 @@ class TextPage(QWidget):
     def _rewrite_done(self, draft):
         self.draft.setPlainText(draft)
         self.tabs.setCurrentWidget(self.draft)
-        self.lbl_status.setText('المسودة جاهزة للنسخ.')
+        self.lbl_status.setText('المسودة جاهزة للمراجعة والتعديل قبل الطباعة.')
 
     def _rewrite_failed(self, message):
         self.lbl_status.setText(message)
