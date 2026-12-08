@@ -273,9 +273,15 @@ class TextPage(QWidget):
     # -- المسح الضوئي --
     def _scan(self):
         from .scan_worker import ScanWorker
+        from core import config
+        scanner_id = str(config.load_settings().get('scanner_device_id') or '').strip()
+        if not scanner_id:
+            QMessageBox.information(self, 'الماسح الضوئي',
+                                    'اختر جهاز السكانر من الإعدادات ثم احفظ الاختيار قبل المسح.')
+            return
         self.btn_scan.setEnabled(False)
         self.lbl_status.setText('جاري المسح الضوئي...')
-        self.scan_worker = ScanWorker()
+        self.scan_worker = ScanWorker(scanner_id)
         self.scan_worker.finished.connect(self._refresh)
         self.scan_worker.progressed.connect(self.lbl_status.setText)
         self.scan_worker.scanned.connect(self._scan_done)

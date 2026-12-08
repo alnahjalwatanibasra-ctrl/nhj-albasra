@@ -27,18 +27,39 @@ def _wia():
 
 
 def list_scanners():
-    """أسماء الماسحات المتاحة الآن. قائمة فارغة إن لا يوجد."""
+    """اكتشاف ماسحات WIA المتاحة وإرجاع الاسم ومعرّف كل جهاز."""
+    pythoncom = None
+    initialized = False
     try:
+        import pythoncom as _pythoncom
+        pythoncom = _pythoncom
+        pythoncom.CoInitialize()
+        initialized = True
         _, dm = _wia()
     except ScannerError:
-        return []
+        raise
+    except Exception as exc:
+        raise ScannerError('تعذّر فحص أجهزة السكانر. تأكد من تثبيت تعريف الماسح وإعادة المحاولة.') from exc
     out = []
-    for info in dm.DeviceInfos:
-        if info.Type == 1:              # 1 = ماسح ضوئي
+    try:
+        for info in dm.DeviceInfos:
             try:
-                out.append(_prop(info.Properties, 'Name'))
+                if info.Type != 1:      # 1 = ماسح ضوئي
+                    continue
+                device_id = str(info.DeviceID or '').strip()
+                if not device_id:
+                    continue
+                name = str(_prop(info.Properties, 'Name') or 'ماسح ضوئي').strip()
+                manufacturer = str(_prop(info.Properties, 'Manufacturer') or '').strip()
+                out.append({'device_id': device_id, 'name': name,
+                            'manufacturer': manufacturer})
             except Exception:
-                out.append('ماسح')
+                continue
+    except Exception as exc:
+        raise ScannerError('تعذّرت قراءة قائمة أجهزة السكانر التي اكتشفها ويندوز.') from exc
+    finally:
+        if initialized:
+            pythoncom.CoUninitialize()
     return out
 
 
@@ -56,17 +77,24 @@ def _set(props, pid, value):
             return
 
 
-def scan_to_file(progress=None):
+def scan_to_file(device_id=None, progress=None):
     """يمسح صفحة واحدة رمادي 300dpi ويعيد مسار صورة JPEG مؤقتة.
     يرفع ScannerError برسالة عربية عند أي فشل."""
     _, dm = _wia()
     devices = [i for i in dm.DeviceInfos if i.Type == 1]
     if not devices:
         raise ScannerError('لم يُعثر على ماسح ضوئي — تأكد أن الجهاز مشغّل ومتصل.')
+    device_id = str(device_id or '').strip()
+    if not device_id:
+        raise ScannerError('اختر جهاز السكانر من الإعدادات قبل بدء المسح.')
+    selected = next((info for info in devices
+                     if str(getattr(info, 'DeviceID', '') or '').strip() == device_id), None)
+    if selected is None:
+        raise ScannerError('الماسح المحدد غير متصل أو لم يتعرف عليه ويندوز. افحص الأجهزة من الإعدادات.')
     if progress:
         progress('جاري الاتصال بالماسح...')
     try:
-        device = devices[0].Connect()
+        device = selected.Connect()
     except Exception:
         raise ScannerError('تعذّر الاتصال بالماسح — قد يكون مشغولاً أو مطفأً. أعد المحاولة.')
 

@@ -7,7 +7,7 @@ from urllib.request import Request, urlopen
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                                QDialogButtonBox, QGroupBox, QCheckBox, QPlainTextEdit,
-                               QMessageBox, QLineEdit, QFileDialog)
+                               QMessageBox, QLineEdit, QFileDialog, QComboBox)
 
 
 class KeyCheckWorker(QThread):
@@ -40,16 +40,32 @@ class KeyCheckWorker(QThread):
             self.checked.emit(True, f'تم الاتصال بخدمة {target.label} باستخدام ملف المفتاح المختار.')
 
 
+class ScannerListWorker(QThread):
+    loaded = Signal(object)
+    failed = Signal(str)
+
+    def run(self):
+        from core import scanner
+        try:
+            self.loaded.emit(scanner.list_scanners())
+        except scanner.ScannerError as exc:
+            self.failed.emit(str(exc))
+        except Exception:
+            self.failed.emit('تعذّر فحص أجهزة السكانر المتصلة.')
+
+
 class SettingsDialog(QDialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
         self.setWindowTitle('الإعدادات')
-        self.resize(500, 480)
+        self.resize(560, 600)
         from core import config
         self._saved_settings = settings
         self.settings = dict(settings)
         self._key_file = config.get_key_file(settings)
         self._key_check = None
+        self._scanner_worker = None
+        self._scanner_busy = False
         v = QVBoxLayout(self)
 
         g1 = QGroupBox('عام'); v1 = QVBoxLayout(g1)
@@ -81,6 +97,25 @@ class SettingsDialog(QDialog):
         self.chk_bg.setChecked(settings.get('background_share', False))
         v1.addWidget(self.chk_bg)
         v.addWidget(g1)
+
+        g_scan = QGroupBox('الماسح الضوئي')
+        v_scan = QVBoxLayout(g_scan)
+        v_scan.addWidget(QLabel('اختر الجهاز الذي سيُستخدم للمسح الضوئي. يبقى الاختيار محفوظاً حتى تغيّره.'))
+        r_scan = QHBoxLayout()
+        self.cmb_scanner = QComboBox()
+        self.cmb_scanner.setMinimumContentsLength(26)
+        self.cmb_scanner.addItem('جارٍ فحص الأجهزة المتصلة…', '')
+        r_scan.addWidget(self.cmb_scanner, 1)
+        self.btn_scan_refresh = QPushButton('فحص الأجهزة')
+        self.btn_scan_refresh.setObjectName('ghost')
+        self.btn_scan_refresh.clicked.connect(self._refresh_scanners)
+        r_scan.addWidget(self.btn_scan_refresh)
+        v_scan.addLayout(r_scan)
+        self.lbl_scanner = QLabel('')
+        self.lbl_scanner.setWordWrap(True)
+        self.lbl_scanner.setStyleSheet('color:#8a9294; font-size:10px')
+        v_scan.addWidget(self.lbl_scanner)
+        v.addWidget(g_scan)
 
         from core.version import VERSION
         g_up = QGroupBox('التحديثات'); v_up = QVBoxLayout(g_up)
@@ -135,6 +170,65 @@ class SettingsDialog(QDialog):
         b_cancel.clicked.connect(self.reject)
         h.addWidget(b_save); h.addWidget(b_cancel)
         v.addLayout(h)
+        self._refresh_scanners()
+
+    def _refresh_scanners(self):
+        if self._scanner_worker is not None and self._scanner_worker.isRunning():
+            return
+        self.btn_scan_refresh.setEnabled(False)
+        self.cmb_scanner.setEnabled(False)
+        self._scanner_busy = True
+        self.lbl_scanner.setText('جارٍ البحث عن أجهزة السكانر المتصلة…')
+        self._scanner_worker = ScannerListWorker(self)
+        self._scanner_worker.loaded.connect(self._scanners_loaded)
+        self._scanner_worker.failed.connect(self._scanners_failed)
+        self._scanner_worker.finished.connect(self._scanner_scan_finished)
+        self._scanner_worker.start()
+
+    def _populate_scanners(self, devices, status):
+        saved_id = str(self.cmb_scanner.currentData() or self.settings.get('scanner_device_id') or '')
+        self.cmb_scanner.blockSignals(True)
+        self.cmb_scanner.clear()
+        self.cmb_scanner.addItem('اختر جهازاً…', '')
+        options = []
+        for device in devices:
+            name = device.get('name') or 'ماسح ضوئي'
+            manufacturer = device.get('manufacturer') or ''
+            label = name if not manufacturer or manufacturer.casefold() in name.casefold() else f'{name} — {manufacturer}'
+            options.append((label, device.get('device_id', '')))
+        counts = {label: sum(1 for candidate, _ in options if candidate == label)
+                  for label, _ in options}
+        for label, device_id in options:
+            if counts[label] > 1:
+                label = f'{label} — {device_id[-12:]}'
+            self.cmb_scanner.addItem(label, device_id)
+        found_ids = [self.cmb_scanner.itemData(i) for i in range(1, self.cmb_scanner.count())]
+        if saved_id and saved_id not in found_ids:
+            self.cmb_scanner.addItem('الماسح المحفوظ (غير متصل حالياً)', saved_id)
+        selected_index = self.cmb_scanner.findData(saved_id) if saved_id else 0
+        self.cmb_scanner.setCurrentIndex(max(0, selected_index))
+        self.cmb_scanner.blockSignals(False)
+        self.lbl_scanner.setText(status)
+
+    def _scanners_loaded(self, devices):
+        if devices:
+            status = f'عُثر على {len(devices)} جهاز سكانر. اختر الجهاز المطلوب ثم احفظ الإعدادات.'
+        else:
+            status = 'لم يعثر ويندوز على ماسح ضوئي. تأكد من توصيله وتثبيت تعريفه ثم أعد الفحص.'
+        self._populate_scanners(devices, status)
+
+    def _scanners_failed(self, message):
+        self._populate_scanners([], message)
+
+    def _scanner_scan_finished(self):
+        self._scanner_busy = False
+        self.btn_scan_refresh.setEnabled(True)
+        self.cmb_scanner.setEnabled(True)
+        worker = self.sender()
+        if worker is self._scanner_worker:
+            self._scanner_worker = None
+        if worker is not None:
+            worker.deleteLater()
 
     def _refresh_key_label(self):
         self.lbl_key.setText(os.path.basename(self._key_file) if self._key_file else 'لم يُحدّد ملف مفتاح API')
@@ -179,7 +273,8 @@ class SettingsDialog(QDialog):
         self._refresh_key_label()
 
     def done(self, result):
-        if self._key_check is not None and self._key_check.isRunning():
+        workers = (self._key_check, self._scanner_worker)
+        if self._scanner_busy or any(worker is not None and worker.isRunning() for worker in workers):
             return
         super().done(result)
 
@@ -239,6 +334,7 @@ class SettingsDialog(QDialog):
         self.settings['vocab_in_prompt'] = self.chk_vocab.isChecked()
         self.settings['update_manifest_url'] = self.txt_update.text().strip()
         self.settings['device_name'] = self.txt_device.text().strip()
+        self.settings['scanner_device_id'] = str(self.cmb_scanner.currentData() or '')
         self._apply_background_share(config)
         config.save_settings(self.settings)
         self._saved_settings.update(self.settings)

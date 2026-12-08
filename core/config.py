@@ -33,6 +33,7 @@ DEFAULT_RAW_OCR_MODELS = (
 DEFAULTS = {
     "key_file": "",
     "device_name": "",
+    "scanner_device_id": "",
     "gemini_models": list(DEFAULT_GEMINI_MODELS),
     "arabic_numerals": True,          # مخرجات بالأرقام العربية ٠١٢
     # استبدالات مصطلحات الموضوع (تُطبّق تلقائياً)

@@ -11,6 +11,10 @@ class ScanWorker(QThread):
     scanned = Signal(str)      # مسار الصورة الممسوحة
     failed = Signal(str)       # رسالة عربية
 
+    def __init__(self, device_id=None, parent=None):
+        super().__init__(parent)
+        self.device_id = device_id
+
     def run(self):
         com = None
         try:
@@ -18,7 +22,8 @@ class ScanWorker(QThread):
                 import pythoncom
                 pythoncom.CoInitialize()
                 com = pythoncom
-            path = scanner.scan_to_file(progress=self.progressed.emit)
+            path = scanner.scan_to_file(device_id=self.device_id,
+                                        progress=self.progressed.emit)
             self.scanned.emit(path)
         except scanner.ScannerError as e:
             self.failed.emit(str(e))
