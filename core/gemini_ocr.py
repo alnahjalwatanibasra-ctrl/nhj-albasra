@@ -263,7 +263,11 @@ def text_model_order(key, models, operation):
         if not available:
             raise ModelsCoolingDown(max(1, int(min(ready_at.values()) - now) + 1))
         preferred = _working_models.get((fingerprint, configured, operation))
-    if preferred in available:
+    # OCR's default order is cost-sensitive: use Flash Lite whenever it has
+    # recovered, and only stay on the verified Flash fallback while Lite is cooling down.
+    from .config import DEFAULT_RAW_OCR_MODELS
+    keep_ocr_default_order = configured == tuple(DEFAULT_RAW_OCR_MODELS)
+    if preferred in available and not keep_ocr_default_order:
         available.remove(preferred)
         available.insert(0, preferred)
     return available

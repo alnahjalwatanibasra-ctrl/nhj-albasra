@@ -27,7 +27,10 @@ DEFAULT_GEMINI_MODELS = (
     "gemini-3.1-flash-lite", "gemini-flash-lite-latest",
 )
 DEFAULT_RAW_OCR_MODELS = (
-    "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite",
+    # Keep the light model first. If Google returns 503, move quickly to the
+    # verified Flash fallback instead of spending the whole retry window on Lite aliases.
+    "gemini-3.5-flash-lite", "gemini-3.5-flash",
+    "gemini-flash-lite-latest", "gemini-3.1-flash-lite",
 )
 
 DEFAULTS = {
