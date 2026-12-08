@@ -9,6 +9,7 @@ WIA_INTENT_TEXT = 0x00000002          # نية «نص» — رمادي عالي 
 DPI = 300
 # معرّفات خصائص WIA للعنصر (الأفقي/الرأسي دقة، نوع البيانات)
 P_HORIZ_DPI, P_VERT_DPI = 6147, 6148
+P_HORIZ_POS, P_VERT_POS = 6149, 6150
 P_HORIZ_EXT, P_VERT_EXT = 6151, 6152
 P_DATATYPE = 4103
 WIA_FMT_JPEG = '{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}'
@@ -87,7 +88,19 @@ def _set(props, pid, value):
     for p in props:
         if p.PropertyID == pid:
             p.Value = value
-            return
+            return True
+    return False
+
+
+def _set_extent_to_max(props, pid):
+    """Use the scanner's maximum supported pixel range for a full-page scan."""
+    for prop in props:
+        if prop.PropertyID == pid:
+            if prop.SubType == 1:       # WIA range subtype
+                prop.Value = int(prop.SubTypeMax)
+                return True
+            return False
+    return False
 
 
 def scan_to_file(device_id=None, progress=None):
@@ -120,12 +133,21 @@ def scan_to_file(device_id=None, progress=None):
         raise
     except Exception as exc:
         raise ScannerError(_wia_error('تعذّر الوصول إلى مصدر الصفحات في الماسح', exc)) from exc
-    try:
-        _set(item.Properties, P_HORIZ_DPI, DPI)
-        _set(item.Properties, P_VERT_DPI, DPI)
-        _set(item.Properties, P_DATATYPE, WIA_IMG_GRAYSCALE)
-    except Exception:
-        pass                            # بعض الأجهزة لا تسمح بتغيير الخصائص — نمسح بالافتراضي
+    props = item.Properties
+    # يبدأ WIA أحياناً بمنطقة اقتصاص صغيرة محفوظة من التعريف. صفّر نقطة
+    # البداية ثم اضبط الامتدادين على الحد الأعلى الذي يعلنه الماسح بالدقة المختارة.
+    for pid, value in ((P_HORIZ_DPI, DPI), (P_VERT_DPI, DPI),
+                       (P_DATATYPE, WIA_IMG_GRAYSCALE),
+                       (P_HORIZ_POS, 0), (P_VERT_POS, 0)):
+        try:
+            _set(props, pid, value)
+        except Exception:
+            pass                    # بعض التعريفات لا تسمح بتغيير كل الخصائص
+    for pid in (P_HORIZ_EXT, P_VERT_EXT):
+        try:
+            _set_extent_to_max(props, pid)
+        except Exception:
+            pass
 
     if progress:
         progress('جاري المسح... (لا تحرّك الورقة)')
