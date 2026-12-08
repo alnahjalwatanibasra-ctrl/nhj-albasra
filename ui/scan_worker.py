@@ -27,8 +27,10 @@ class ScanWorker(QThread):
             self.scanned.emit(path)
         except scanner.ScannerError as e:
             self.failed.emit(str(e))
-        except Exception:
-            self.failed.emit('حدث خطأ غير متوقع أثناء المسح — أعد المحاولة.')
+        except Exception as e:
+            detail = ' '.join(str(e).split())[:220]
+            self.failed.emit('حدث خطأ أثناء الاتصال بالماسح.'
+                             + (f' التفاصيل: {detail}' if detail else ' أعد المحاولة.'))
         finally:
             if com is not None:
                 com.CoUninitialize()

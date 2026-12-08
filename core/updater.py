@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from urllib.error import HTTPError
 
 
 def parse_ver(s):
@@ -71,24 +72,22 @@ def check(manifest_url, current_version):
     return None
 
 
-def download(url, progress=None, timeout=60):
-    """ينزّل الـ exe الجديد إلى ملف مؤقت. progress(نسبة مئوية أو -1 إن مجهولة).
-    مهلة على مستوى المقبس: إن توقّف التدفّق يفشل برسالة بدل التعليق للأبد."""
+def _download_once(url, progress, timeout, opener, user_agent):
+    """محاولة واحدة للتنزيل مع حذف أي ملف جزئي أو غير صالح."""
     import socket
-    req = urllib.request.Request(str(url or '').strip(),
-                                 headers={'User-Agent': 'Mozilla/5.0 NhjALBasra-Updater'})
-    resp = urllib.request.urlopen(req, timeout=timeout)   # يتبع إعادة توجيه GitHub تلقائياً
-    total = int(resp.headers.get('Content-Length') or 0)
-    fd, dest = tempfile.mkstemp(suffix='.exe', prefix='nhj_update_')
-    done = 0
-    head = b''
+    resp = _open_url(url, timeout, opener, user_agent)
+    dest = None
     try:
+        total = int(resp.headers.get('Content-Length') or 0)
+        fd, dest = tempfile.mkstemp(suffix='.exe', prefix='nhj_update_')
+        done = 0
+        head = b''
         with os.fdopen(fd, 'wb') as f:
             while True:
                 try:
                     chunk = resp.read(256 * 1024)
                 except socket.timeout:
-                    raise RuntimeError('توقّف التنزيل (الاتصال بطيء أو منقطع) — أعد المحاولة')
+                    raise RuntimeError('توقّف تدفّق البيانات قبل اكتمال الملف.')
                 if not chunk:
                     break
                 if not head:
@@ -97,24 +96,56 @@ def download(url, progress=None, timeout=60):
                 done += len(chunk)
                 if progress:
                     progress(int(done * 100 / total) if total else -1)
+
+        # فحوص سلامة صارمة — لا يُثبَّت ملف ناقص أو تالف مهما حدث.
+        if done < 1_000_000:
+            raise RuntimeError('الملف المستلم أصغر من ملف البرنامج المتوقع.')
+        if total and done != total:
+            raise RuntimeError('التنزيل غير مكتمل (%d من %d بايت).' % (done, total))
+        if head != b'MZ':
+            raise RuntimeError('البيانات المستلمة ليست ملفاً تنفيذياً صالحاً.')
+        return dest
     except Exception:
-        try: os.remove(dest)
-        except OSError: pass
+        if dest:
+            try:
+                os.remove(dest)
+            except OSError:
+                pass
         raise
+    finally:
+        try:
+            resp.close()
+        except Exception:
+            pass
 
-    def _bad(reason):
-        try: os.remove(dest)
-        except OSError: pass
-        raise RuntimeError(reason)
 
-    # فحوص سلامة صارمة — لا يُثبَّت ملف ناقص أو تالف مهما حدث
-    if done < 1_000_000:
-        _bad('الملف المنزّل غير سليم — تحقق من الرابط')
-    if total and done != total:
-        _bad('التنزيل غير مكتمل (%d من %d) — أعد المحاولة' % (done, total))
-    if head != b'MZ':
-        _bad('الملف المنزّل ليس برنامجاً صالحاً — أعد المحاولة')
-    return dest
+def _download_error(error):
+    if isinstance(error, HTTPError):
+        return f'HTTP {error.code}'
+    detail = ' '.join(str(error).split())[:140]
+    return f'{type(error).__name__}: {detail}' if detail else type(error).__name__
+
+
+def download(url, progress=None, timeout=60):
+    """ينزّل الملف مع تجربة اتصال النظام ثم المتصفح ثم الاتصال المباشر."""
+    target = str(url or '').strip()
+    if not target.startswith(('https://', 'http://')):
+        raise RuntimeError('رابط تنزيل التحديث غير صالح.')
+    no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    attempts = (
+        ('اتصال النظام', None, 'Mozilla/5.0 NhjALBasra-Updater'),
+        ('ترويسة المتصفح', None, 'Mozilla/5.0'),
+        ('اتصال مباشر بلا بروكسي', no_proxy, 'Mozilla/5.0'),
+    )
+    failures = []
+    for label, opener, user_agent in attempts:
+        try:
+            if progress:
+                progress(0)
+            return _download_once(target, progress, timeout, opener, user_agent)
+        except Exception as exc:
+            failures.append(f'{label}: {_download_error(exc)}')
+    raise RuntimeError('فشلت محاولات تنزيل التحديث عبر الاتصال المتاح:\n' + '\n'.join(failures))
 
 
 _INSTALL_SCRIPT = r"""

@@ -18,6 +18,15 @@ class ScannerError(Exception):
     """خطأ مسح برسالة عربية مفهومة للمستخدم."""
 
 
+def _wia_error(stage, error):
+    detail = ' '.join(str(error).split())[:180]
+    code = getattr(error, 'hresult', None)
+    if isinstance(code, int):
+        code_text = f'WIA 0x{code & 0xFFFFFFFF:08X}'
+        detail = f'{code_text}: {detail}' if detail else code_text
+    return f'{stage} ({detail})' if detail else stage
+
+
 def _wia():
     try:
         import win32com.client
@@ -28,39 +37,43 @@ def _wia():
 
 def list_scanners():
     """اكتشاف ماسحات WIA المتاحة وإرجاع الاسم ومعرّف كل جهاز."""
-    pythoncom = None
-    initialized = False
     try:
-        import pythoncom as _pythoncom
-        pythoncom = _pythoncom
+        import pythoncom
+    except ImportError as exc:
+        raise ScannerError('تعذّر تحميل مكوّن المسح في ويندوز.') from exc
+    try:
         pythoncom.CoInitialize()
-        initialized = True
-        _, dm = _wia()
-    except ScannerError:
-        raise
     except Exception as exc:
-        raise ScannerError('تعذّر فحص أجهزة السكانر. تأكد من تثبيت تعريف الماسح وإعادة المحاولة.') from exc
-    out = []
+        raise ScannerError('تعذّر تهيئة فحص أجهزة السكانر.') from exc
+    dialog = dm = info = None
     try:
-        for info in dm.DeviceInfos:
-            try:
-                if info.Type != 1:      # 1 = ماسح ضوئي
+        try:
+            dialog, dm = _wia()
+        except ScannerError:
+            raise
+        except Exception as exc:
+            raise ScannerError('تعذّر فحص أجهزة السكانر. تأكد من تثبيت تعريف الماسح وإعادة المحاولة.') from exc
+        out = []
+        try:
+            for info in dm.DeviceInfos:
+                try:
+                    if info.Type != 1:      # 1 = ماسح ضوئي
+                        continue
+                    device_id = str(info.DeviceID or '').strip()
+                    if not device_id:
+                        continue
+                    name = str(_prop(info.Properties, 'Name') or 'ماسح ضوئي').strip()
+                    manufacturer = str(_prop(info.Properties, 'Manufacturer') or '').strip()
+                    out.append({'device_id': device_id, 'name': name,
+                                'manufacturer': manufacturer})
+                except Exception:
                     continue
-                device_id = str(info.DeviceID or '').strip()
-                if not device_id:
-                    continue
-                name = str(_prop(info.Properties, 'Name') or 'ماسح ضوئي').strip()
-                manufacturer = str(_prop(info.Properties, 'Manufacturer') or '').strip()
-                out.append({'device_id': device_id, 'name': name,
-                            'manufacturer': manufacturer})
-            except Exception:
-                continue
-    except Exception as exc:
-        raise ScannerError('تعذّرت قراءة قائمة أجهزة السكانر التي اكتشفها ويندوز.') from exc
+        except Exception as exc:
+            raise ScannerError('تعذّرت قراءة قائمة أجهزة السكانر التي اكتشفها ويندوز.') from exc
+        return out
     finally:
-        if initialized:
-            pythoncom.CoUninitialize()
-    return out
+        info = dm = dialog = None
+        pythoncom.CoUninitialize()
 
 
 def _prop(props, name):
@@ -95,10 +108,18 @@ def scan_to_file(device_id=None, progress=None):
         progress('جاري الاتصال بالماسح...')
     try:
         device = selected.Connect()
-    except Exception:
-        raise ScannerError('تعذّر الاتصال بالماسح — قد يكون مشغولاً أو مطفأً. أعد المحاولة.')
+    except Exception as exc:
+        raise ScannerError(_wia_error('تعذّر الاتصال بالماسح المحدد؛ تحقق من تشغيله وعدم استخدامه من برنامج آخر', exc)) from exc
 
-    item = device.Items[1]
+    try:
+        items = device.Items
+        if items.Count < 1:
+            raise ScannerError('لم يعرض الماسح أي مصدر للصفحات.')
+        item = items.Item(1)
+    except ScannerError:
+        raise
+    except Exception as exc:
+        raise ScannerError(_wia_error('تعذّر الوصول إلى مصدر الصفحات في الماسح', exc)) from exc
     try:
         _set(item.Properties, P_HORIZ_DPI, DPI)
         _set(item.Properties, P_VERT_DPI, DPI)
@@ -114,13 +135,13 @@ def scan_to_file(device_id=None, progress=None):
         msg = str(e).lower()
         if 'paper' in msg or 'empty' in msg:
             raise ScannerError('لا توجد ورقة في الماسح — ضع الورقة وأعد المحاولة.')
-        raise ScannerError('فشل المسح — تأكد من الجهاز والورقة ثم أعد المحاولة.')
+        raise ScannerError(_wia_error('رفض الماسح تنفيذ النقل؛ تحقق من تعريف WIA والاتصال والورقة', e)) from e
 
     dest = os.path.join(tempfile.gettempdir(), 'nhj_scan_%d.jpg' % int(time.time() * 1000))
     try:
         if os.path.exists(dest):
             os.remove(dest)
         image.SaveFile(dest)
-    except Exception:
-        raise ScannerError('تعذّر حفظ الصورة الممسوحة.')
+    except Exception as exc:
+        raise ScannerError(_wia_error('تعذّر حفظ الصورة التي أعادها الماسح', exc)) from exc
     return dest
